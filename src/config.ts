@@ -19,6 +19,9 @@ export interface RedlineConfig {
   readonly pollIntervalMs: number;
   readonly maxIssues: number;
   readonly maxCorrectionAttempts: number;
+  readonly maxRuntimeMs: number;
+  readonly retryAttempts: number;
+  readonly stallMs: number;
 }
 
 export interface PublicRedlineConfig {
@@ -147,6 +150,9 @@ export function loadConfig(): RedlineConfig {
       env("REDLINE_MAX_CORRECTION_ATTEMPTS", env("NIGHTWATCH_MAX_CORRECTION_ATTEMPTS")),
       2,
     ),
+    maxRuntimeMs: parsePositiveInt(env("REDLINE_MAX_RUNTIME_MS"), 21_600_000),
+    retryAttempts: parsePositiveInt(env("REDLINE_RETRY_ATTEMPTS"), 3),
+    stallMs: parsePositiveInt(env("REDLINE_STALL_MS"), 300_000),
   };
 }
 

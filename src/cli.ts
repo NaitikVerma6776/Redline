@@ -5,6 +5,10 @@ import { SonarClient } from "./adapters/sonar.js";
 import { scanProductionProject, writeScanReport } from "./scan/scanner.js";
 import { assertProductionFixTarget, runFixEngine } from "./fix/engine.js";
 import { runProposalEngine } from "./propose/engine.js";
+import { resumeShift, shiftPaths, writePhase2eReport } from "./workflow/engine.js";
+import { createRunnerControl, inspectActiveWorkflow, installShutdownHandlers, runUnattendedShift } from "./workflow/runner.js";
+import { readSavedCheckpoint } from "./checkpoint-file.js";
+import { readWorkflowState, activeWorkflowPath } from "./workflow/state.js";
 import { join } from "node:path";
 
 async function main(): Promise<void> {
@@ -104,7 +108,45 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error("Usage: redline <config show|adapters check|scan|fix|propose>");
+  if (command === "shift") {
+    assertProductionFixTarget(root);
+    const paths = redlinePaths(root);
+    const control = createRunnerControl();
+    installShutdownHandlers(control, join(paths.runs, "phase2e-shift.jsonl"));
+    const result = await runUnattendedShift({
+      config,
+      paths,
+      repoPath: root,
+      control,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  if (command === "recover") {
+    assertProductionFixTarget(root);
+    const paths = redlinePaths(root);
+    const decision = await inspectActiveWorkflow(paths, config.stallMs);
+    if (decision.action !== "resume" || !decision.state) {
+      console.log(JSON.stringify(decision, null, 2));
+      if (decision.action === "needs_human" || decision.action === "refuse_overlap") {
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const saved = await readSavedCheckpoint(shiftPaths(paths, decision.state.workflowId).checkpoint);
+    const run = await resumeShift(
+      { config, paths, repoPath: root },
+      decision.state.workflowId,
+      saved.checkpoint,
+    );
+    const state = await readWorkflowState(activeWorkflowPath(paths.workflows));
+    await writePhase2eReport(paths, state);
+    console.log(JSON.stringify({ decision, status: run.status, state }, null, 2));
+    return;
+  }
+
+  console.error("Usage: redline <config show|adapters check|scan|fix|propose|shift|recover>");
   process.exitCode = 1;
 }
 

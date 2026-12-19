@@ -65,6 +65,15 @@ npm run propose
 
 SonarQube Cloud automatic analysis currently analyses `main` and pull-request branches. It does not analyse a standalone fix branch. Phase 2D therefore refuses to open a pull request unless a real branch analysis result is returned. Fixture tests mock that analysis. A mocked result is not a live SonarQube validation.
 
+## Phase 2E unattended runner
+
+```bash
+npm run shift
+npm run recover
+```
+
+`npm run shift` starts the persistent Omega workflow. It checkpoints after each stage, resumes from the last verified checkpoint, retries transient failures a bounded number of times, and stops on SIGINT or SIGTERM. `npm run recover` continues an interrupted workflow and refuses to guess when the saved state is incomplete. The six-hour procedure is in `planning/phase-2e-six-hour-procedure.md`. A six-hour pass must not be claimed until six real hours of logs exist.
+
 ## Configuration
 
 Copy `.env.example` to `.env`. Do not commit tokens. Tirion keeps its model credential in the local Tirion credential store.

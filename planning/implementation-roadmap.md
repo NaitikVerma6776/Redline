@@ -127,3 +127,5 @@ Phase 2C fixes an eligible scanned issue in an isolated worktree. Production cur
 Phase 2D re-runs tests, commits on the isolated branch, waits for SonarQube analysis, and opens an unmerged pull request only after the quality gate is `OK` and the original issue is resolved. If the production scan has zero eligible issues, `npm run propose` exits successfully without creating a branch or pull request. The dashboard and six-hour scheduler are not part of this phase.
 
 SonarQube Cloud Free automatic analysis does not analyse a standalone non-main branch. Live pull-request creation therefore remains blocked until a real eligible issue exists and SonarQube returns an analysis for the fix. A mocked Phase 2D test is not a live end-to-end demonstration.
+
+Phase 2E adds persistent workflow state, Omega checkpoint recovery, bounded retries, duplicate-run protection, and an unattended runner. The six-hour qualification procedure is documented in `phase-2e-six-hour-procedure.md`. That run has not been executed yet. The dashboard is still out of scope.

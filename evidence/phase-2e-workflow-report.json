@@ -1,0 +1,30 @@
+{
+  "workflowId": "shift-1797664835513",
+  "shiftId": "shift-1797664835513",
+  "stage": "finished",
+  "status": "succeeded",
+  "startedAt": "2026-12-19T07:20:35.514Z",
+  "updatedAt": "2026-12-19T07:20:38.748Z",
+  "heartbeatAt": "2026-12-19T07:20:38.748Z",
+  "repository": "NaitikVerma6776/nightshift",
+  "projectKey": "NaitikVerma6776_nightshift",
+  "issueKey": null,
+  "branch": null,
+  "commitSha": null,
+  "analysisId": "6f86b33c-894b-4702-8539-33f785a938ac",
+  "pullRequestUrl": null,
+  "scanStatus": "success",
+  "fixStatus": "no_eligible_issue",
+  "proposalStatus": "no_eligible_issue",
+  "completedStages": [
+    "scan",
+    "select",
+    "fix",
+    "propose",
+    "report",
+    "finished"
+  ],
+  "attempts": {},
+  "failure": null,
+  "ownerPid": 135064
+}

@@ -17,7 +17,9 @@
     "adapters:check": "tsx src/cli.ts adapters check",
     "scan": "tsx src/cli.ts scan",
     "fix": "tsx src/cli.ts fix",
-    "propose": "tsx src/cli.ts propose"
+    "propose": "tsx src/cli.ts propose",
+    "shift": "tsx src/cli.ts shift",
+    "recover": "tsx src/cli.ts recover"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.5.0",

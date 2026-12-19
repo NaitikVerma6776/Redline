@@ -8,6 +8,8 @@ export interface RedlinePaths {
   readonly checkpoints: string;
   readonly journals: string;
   readonly sessions: string;
+  readonly workflows: string;
+  readonly locks: string;
 }
 
 export function redlinePaths(root: string): RedlinePaths {
@@ -19,5 +21,7 @@ export function redlinePaths(root: string): RedlinePaths {
     checkpoints: join(root, ".omega", "checkpoints"),
     journals: join(root, ".omega", "journals"),
     sessions: join(root, ".omega", "sessions"),
+    workflows: join(root, ".omega", "workflows"),
+    locks: join(root, ".omega", "locks"),
   };
 }
