@@ -50,12 +50,8 @@ export function extractTirionError(resultText: string | null, stderr: string): s
 
 export type TirionFixRunner = (request: TirionFixRequest) => Promise<TirionFixResult>;
 
-export const runRealTirionFix: TirionFixRunner = async (request) => {
-  await mkdir(request.evidenceDir, { recursive: true });
-  const stdoutPath = join(request.evidenceDir, "tirion-stdout.jsonl");
-  const stderrPath = join(request.evidenceDir, "tirion-stderr.txt");
-  const resultPath = join(request.evidenceDir, "tirion-result.json");
-  const args = [
+export function tirionBuildArgs(request: TirionFixRequest, resultPath: string): string[] {
+  return [
     "--build-provider-profile",
     request.provider,
     "--build-base-model",
@@ -78,6 +74,14 @@ export const runRealTirionFix: TirionFixRunner = async (request) => {
     "workspace",
     "--verbose",
   ];
+}
+
+export const runRealTirionFix: TirionFixRunner = async (request) => {
+  await mkdir(request.evidenceDir, { recursive: true });
+  const stdoutPath = join(request.evidenceDir, "tirion-stdout.jsonl");
+  const stderrPath = join(request.evidenceDir, "tirion-stderr.txt");
+  const resultPath = join(request.evidenceDir, "tirion-result.json");
+  const args = tirionBuildArgs(request, resultPath);
 
   const outcome = await new Promise<{ exitCode: number; timedOut: boolean; stdout: Buffer; stderr: Buffer }>(
     (resolve, reject) => {

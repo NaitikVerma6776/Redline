@@ -53,6 +53,10 @@ const DISPOSABLE_SONAR_PROJECTS = new Set([
 ]);
 
 export const NIGHTSHIFT_SONAR_PROJECT_KEY = "NaitikVerma6776_nightshift";
+export const REDLINE_TIRION_PROVIDER = "anthropic";
+export const REDLINE_TIRION_MODEL = "claude-sonnet-5-5";
+export const REDLINE_TIRION_BACKUP_PROVIDER = "google";
+export const REDLINE_TIRION_BACKUP_MODEL = "gemini-4-hydrogen";
 
 function env(name: string, fallback = ""): string {
   return process.env[name]?.trim() || fallback;
@@ -144,8 +148,8 @@ export function loadConfig(): RedlineConfig {
     sonarToken: env("SONAR_TOKEN", env("SONARQUBE_TOKEN")),
     githubToken: env("GITHUB_TOKEN", env("GH_TOKEN")),
     tirionPath: env("TIRION_PATH", defaultTirionPath()),
-    tirionBuildProvider: env("TIRION_BUILD_PROVIDER", "google"),
-    tirionBuildModel: env("TIRION_BUILD_MODEL", "gemini-4-hydrogen"),
+    tirionBuildProvider: env("TIRION_BUILD_PROVIDER", REDLINE_TIRION_PROVIDER),
+    tirionBuildModel: env("TIRION_BUILD_MODEL", REDLINE_TIRION_MODEL),
     pollIntervalMs: parsePositiveInt(env("REDLINE_POLL_INTERVAL_MS", env("NIGHTWATCH_POLL_INTERVAL_MS")), 900_000),
     maxIssues: parsePositiveInt(env("REDLINE_MAX_ISSUES", env("NIGHTWATCH_MAX_ISSUES")), 8),
     maxCorrectionAttempts: parsePositiveInt(

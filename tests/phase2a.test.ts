@@ -3,7 +3,17 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadConfig, loadDotEnv, loadWindowsUserSecrets, publicConfig } from "../src/config.js";
+import {
+  loadConfig,
+  loadDotEnv,
+  loadWindowsUserSecrets,
+  publicConfig,
+  REDLINE_TIRION_BACKUP_MODEL,
+  REDLINE_TIRION_BACKUP_PROVIDER,
+  REDLINE_TIRION_MODEL,
+  REDLINE_TIRION_PROVIDER,
+} from "../src/config.js";
+import { tirionBuildArgs } from "../src/fix/tirion-runner.js";
 import { redactSecrets } from "../src/log.js";
 import { assertNotMergeRequest, GitHubClient } from "../src/adapters/github.js";
 import {
@@ -48,6 +58,77 @@ test("public config never includes secret values", async () => {
   }
   assert.equal(visible.githubRepo, "nightshift");
   assert.equal("sonarToken" in visible, false);
+});
+
+test("default Tirion Build route is Anthropic Claude Sonnet and Gemini remains the backup", () => {
+  const previousProvider = process.env.TIRION_BUILD_PROVIDER;
+  const previousModel = process.env.TIRION_BUILD_MODEL;
+  delete process.env.TIRION_BUILD_PROVIDER;
+  delete process.env.TIRION_BUILD_MODEL;
+  try {
+    const config = loadConfig();
+    assert.equal(config.tirionBuildProvider, REDLINE_TIRION_PROVIDER);
+    assert.equal(config.tirionBuildModel, REDLINE_TIRION_MODEL);
+    assert.equal(config.tirionBuildProvider, "anthropic");
+    assert.equal(config.tirionBuildModel, "claude-sonnet-5-5");
+    assert.notEqual(config.tirionBuildProvider, "google");
+    assert.notEqual(config.tirionBuildModel, "gemini-4-hydrogen");
+    assert.equal(REDLINE_TIRION_BACKUP_PROVIDER, "google");
+    assert.equal(REDLINE_TIRION_BACKUP_MODEL, "gemini-4-hydrogen");
+  } finally {
+    if (previousProvider === undefined) {
+      delete process.env.TIRION_BUILD_PROVIDER;
+    } else {
+      process.env.TIRION_BUILD_PROVIDER = previousProvider;
+    }
+    if (previousModel === undefined) {
+      delete process.env.TIRION_BUILD_MODEL;
+    } else {
+      process.env.TIRION_BUILD_MODEL = previousModel;
+    }
+  }
+});
+
+test("Tirion arguments use the configured Anthropic provider and model", () => {
+  const args = tirionBuildArgs(
+    {
+      executable: "tirion",
+      worktreePath: "C:\\tmp\\worktree",
+      prompt: "fix",
+      evidenceDir: "C:\\tmp\\evidence",
+      timeoutSeconds: 30,
+      provider: REDLINE_TIRION_PROVIDER,
+      model: REDLINE_TIRION_MODEL,
+    },
+    "C:\\tmp\\evidence\\tirion-result.json",
+  );
+  assert.equal(args[args.indexOf("--build-provider-profile") + 1], "anthropic");
+  assert.equal(args[args.indexOf("--build-base-model") + 1], "claude-sonnet-5-5");
+  assert.equal(args.includes("google"), false);
+  assert.equal(args.includes("gemini-4-hydrogen"), false);
+});
+
+test("Gemini remains selectable as the Tirion backup route", () => {
+  const previousProvider = process.env.TIRION_BUILD_PROVIDER;
+  const previousModel = process.env.TIRION_BUILD_MODEL;
+  process.env.TIRION_BUILD_PROVIDER = REDLINE_TIRION_BACKUP_PROVIDER;
+  process.env.TIRION_BUILD_MODEL = REDLINE_TIRION_BACKUP_MODEL;
+  try {
+    const config = loadConfig();
+    assert.equal(config.tirionBuildProvider, "google");
+    assert.equal(config.tirionBuildModel, "gemini-4-hydrogen");
+  } finally {
+    if (previousProvider === undefined) {
+      delete process.env.TIRION_BUILD_PROVIDER;
+    } else {
+      process.env.TIRION_BUILD_PROVIDER = previousProvider;
+    }
+    if (previousModel === undefined) {
+      delete process.env.TIRION_BUILD_MODEL;
+    } else {
+      process.env.TIRION_BUILD_MODEL = previousModel;
+    }
+  }
 });
 
 test("disposable Phase 1.5 repository is rejected as the production target", () => {
@@ -114,8 +195,10 @@ test("live adapter check uses real Omega, SonarQube, Tirion, and GitHub", async 
   assert.equal(typeof result.sonar.openIssueTotal, "number");
   assert.equal(typeof result.sonar.gateStatus, "string");
   assert.equal(result.github.fullName, "NaitikVerma6776/nightshift");
-  assert.equal(result.tirion.buildProvider, "google");
-  assert.equal(result.tirion.buildModel, "gemini-4-hydrogen");
+  assert.equal(result.tirion.buildProvider, "anthropic");
+  assert.equal(result.tirion.buildModel, "claude-sonnet-5-5");
+  assert.equal(config.tirionBuildProvider, "anthropic");
+  assert.equal(config.tirionBuildModel, "claude-sonnet-5-5");
   assert.match(String(result.tirion.version), /0\.5\.0\.983/);
   assert.equal(result.tirion.supervisorStatus, "succeeded");
   assert.equal(result.omega.status, "succeeded");
