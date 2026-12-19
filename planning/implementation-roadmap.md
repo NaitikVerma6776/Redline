@@ -118,4 +118,12 @@ The workspace already contains earlier NightWatch notes and Omega probe scripts.
 
 ## Phase 2 status
 
-Phase 2A is recorded in `phase-2a-core-adapters.md`. Core configuration and real adapters for Omega, SonarQube Cloud, Tirion, GitHub, and isolated git worktrees are in place. The next milestone is Phase 2B, repository scanning and issue triage. `nightshift` still needs a SonarQube project and computed gate before scanning can use the intended repository.
+Phase 2A is recorded in `phase-2a-core-adapters.md`. Core configuration and real adapters for Omega, SonarQube Cloud, Tirion, GitHub, and isolated git worktrees are in place.
+
+Phase 2B scans `NaitikVerma6776_nightshift` and writes `evidence/phase-2b-scan-report.json`. An empty issue list is a successful scan.
+
+Phase 2C fixes an eligible scanned issue in an isolated worktree. Production currently has zero eligible issues, so no production fix is started.
+
+Phase 2D re-runs tests, commits on the isolated branch, waits for SonarQube analysis, and opens an unmerged pull request only after the quality gate is `OK` and the original issue is resolved. If the production scan has zero eligible issues, `npm run propose` exits successfully without creating a branch or pull request. The dashboard and six-hour scheduler are not part of this phase.
+
+SonarQube Cloud Free automatic analysis does not analyse a standalone non-main branch. Live pull-request creation therefore remains blocked until a real eligible issue exists and SonarQube returns an analysis for the fix. A mocked Phase 2D test is not a live end-to-end demonstration.

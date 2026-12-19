@@ -89,3 +89,53 @@ export async function removeIsolatedWorktree(options: {
   });
   await runCommand("git", ["-C", options.repo, "branch", "-D", options.branch], { timeoutMs: 15_000 });
 }
+
+export async function assertWorktreeReady(options: {
+  readonly repo: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly defaultBranch: string;
+}): Promise<void> {
+  assertIsolatedBranch(options.branch, options.defaultBranch);
+  const listed = await git(options.repo, ["worktree", "list", "--porcelain"]);
+  const normalized = options.worktreePath.replace(/\\/g, "/").toLowerCase();
+  const found = listed
+    .split(/\r?\n/)
+    .some((line) => line.startsWith("worktree ") && line.slice(9).replace(/\\/g, "/").toLowerCase() === normalized);
+  if (!found) {
+    throw new GitSafetyError("The isolated worktree is missing.");
+  }
+  const branch = await currentBranch(options.worktreePath);
+  if (branch !== options.branch) {
+    throw new GitSafetyError(`Worktree is on ${branch}, expected ${options.branch}.`);
+  }
+  assertIsolatedBranch(branch, options.defaultBranch);
+}
+
+export async function commitIsolatedChanges(options: {
+  readonly worktreePath: string;
+  readonly defaultBranch: string;
+  readonly message: string;
+}): Promise<string> {
+  await assertRepoNotOnDefaultBranchForWrite(options.worktreePath);
+  const files = await changedFiles(options.worktreePath);
+  if (files.length > 0) {
+    await git(options.worktreePath, ["add", "--", ...files]);
+    await git(options.worktreePath, ["commit", "-m", options.message]);
+  }
+  return currentSha(options.worktreePath);
+}
+
+export async function pushIsolatedBranch(options: {
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly defaultBranch: string;
+}): Promise<void> {
+  assertIsolatedBranch(options.branch, options.defaultBranch);
+  const branch = await currentBranch(options.worktreePath);
+  assertIsolatedBranch(branch, options.defaultBranch);
+  if (branch !== options.branch) {
+    throw new GitSafetyError(`Refusing to push ${branch}; expected isolated branch ${options.branch}.`);
+  }
+  await git(options.worktreePath, ["push", "-u", "origin", options.branch]);
+}

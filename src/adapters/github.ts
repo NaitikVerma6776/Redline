@@ -18,6 +18,11 @@ export interface GitHubPullRequest {
   readonly baseRef: string;
 }
 
+export interface GitHubWriteAccess {
+  readonly writable: boolean;
+  readonly permission: string;
+}
+
 export class GitHubClientError extends Error {
   constructor(message: string) {
     super(message);
@@ -97,7 +102,68 @@ export class GitHubClient {
     return pulls.find((pull) => pull.headRef === headBranch);
   }
 
-  private async request<T>(method: string, path: string): Promise<T> {
+  async verifyWriteAccess(owner: string, repo: string): Promise<GitHubWriteAccess> {
+    const payload = await this.request<{
+      permissions?: { admin?: boolean; push?: boolean; maintain?: boolean };
+    }>("GET", `repos/${owner}/${repo}`);
+    const permissions = payload.permissions;
+    if (!permissions) {
+      return { writable: false, permission: "unknown" };
+    }
+    if (permissions.admin) {
+      return { writable: true, permission: "admin" };
+    }
+    if (permissions.maintain) {
+      return { writable: true, permission: "maintain" };
+    }
+    if (permissions.push) {
+      return { writable: true, permission: "push" };
+    }
+    return { writable: false, permission: "read" };
+  }
+
+  async createPullRequest(options: {
+    readonly owner: string;
+    readonly repo: string;
+    readonly title: string;
+    readonly body: string;
+    readonly head: string;
+    readonly base: string;
+  }): Promise<GitHubPullRequest> {
+    if (options.head === options.base || options.head === "main" || options.head === "master") {
+      throw new GitHubClientError("Refusing to open a pull request from the default branch.");
+    }
+    const existing = await this.findOpenPullRequest(options.owner, options.repo, options.head);
+    if (existing) {
+      return existing;
+    }
+    const payload = await this.request<{
+      number: number;
+      state: string;
+      merged_at: string | null;
+      html_url: string;
+      head: { ref: string };
+      base: { ref: string };
+    }>("POST", `repos/${options.owner}/${options.repo}/pulls`, {
+      title: options.title,
+      body: options.body,
+      head: options.head,
+      base: options.base,
+    });
+    if (payload.merged_at) {
+      throw new GitHubClientError("GitHub reported a merged pull request. Redline never merges.");
+    }
+    return {
+      number: payload.number,
+      state: payload.state,
+      merged: false,
+      htmlUrl: payload.html_url,
+      headRef: payload.head.ref,
+      baseRef: payload.base.ref,
+    };
+  }
+
+  private async request<T>(method: string, path: string, body?: Record<string, string>): Promise<T> {
     assertNotMergeRequest(method, path);
     if (this.#token) {
       const response = await fetch(`https://api.github.com/${path.replace(/^\//, "")}`, {
@@ -106,7 +172,9 @@ export class GitHubClient {
           Accept: "application/vnd.github+json",
           Authorization: `Bearer ${this.#token}`,
           "X-GitHub-Api-Version": "2022-11-28",
+          ...(body ? { "Content-Type": "application/json" } : {}),
         },
+        ...(body ? { body: JSON.stringify(body) } : {}),
       });
       if (!response.ok) {
         throw new GitHubClientError(`GitHub request failed with HTTP ${response.status} for ${path}`);
@@ -114,7 +182,13 @@ export class GitHubClient {
       return (await response.json()) as T;
     }
 
-    const result = await runCommand("gh", ["api", "--method", method, path], { timeoutMs: 30_000 });
+    const args = ["api", "--method", method, path];
+    if (body) {
+      for (const [key, value] of Object.entries(body)) {
+        args.push("-f", `${key}=${value}`);
+      }
+    }
+    const result = await runCommand("gh", args, { timeoutMs: 30_000 });
     if (result.exitCode !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
       throw new GitHubClientError(`GitHub CLI request failed for ${path}: ${detail}`);

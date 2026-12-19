@@ -4,6 +4,7 @@ import { runAdapterCheck } from "./adapters/check.js";
 import { SonarClient } from "./adapters/sonar.js";
 import { scanProductionProject, writeScanReport } from "./scan/scanner.js";
 import { assertProductionFixTarget, runFixEngine } from "./fix/engine.js";
+import { runProposalEngine } from "./propose/engine.js";
 import { join } from "node:path";
 
 async function main(): Promise<void> {
@@ -56,7 +57,54 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error("Usage: redline <config show|adapters check|scan|fix>");
+  if (command === "propose") {
+    assertProductionFixTarget(root);
+    const client = new SonarClient(config.sonarHostUrl, config.sonarToken);
+    const scan = await scanProductionProject(config, client);
+    await writeScanReport(redlinePaths(root), scan);
+    if (!scan.eligibleForPhase2C) {
+      const report = await runProposalEngine(config, redlinePaths(root), {
+        repoPath: root,
+        defaultBranch: "main",
+        scan,
+        fix: {
+          started: false,
+          status: "no_eligible_issue",
+          reason: "No autonomous fix was started.",
+          issueKey: null,
+          branch: null,
+          worktreePath: null,
+          changedFiles: [],
+          testPassed: null,
+          toolCalls: 0,
+          defaultBranchShaBefore: "",
+          defaultBranchShaAfter: "",
+          evidenceDir: null,
+        },
+      });
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    const fix = await runFixEngine(config, redlinePaths(root), scan, {
+      repoPath: root,
+      defaultBranch: "main",
+      startPoint: "HEAD",
+      worktreeRoot: join(root, ".omega", "worktrees"),
+    });
+    const report = await runProposalEngine(config, redlinePaths(root), {
+      repoPath: root,
+      defaultBranch: "main",
+      scan,
+      fix,
+    });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.status === "failed" || report.status === "rejected") {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  console.error("Usage: redline <config show|adapters check|scan|fix|propose>");
   process.exitCode = 1;
 }
 

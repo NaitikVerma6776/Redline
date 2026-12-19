@@ -16,7 +16,8 @@
     "redline": "tsx src/cli.ts",
     "adapters:check": "tsx src/cli.ts adapters check",
     "scan": "tsx src/cli.ts scan",
-    "fix": "tsx src/cli.ts fix"
+    "fix": "tsx src/cli.ts fix",
+    "propose": "tsx src/cli.ts propose"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.5.0",

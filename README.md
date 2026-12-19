@@ -55,6 +55,16 @@ npm run fix
 
 `npm run fix` scans the production project and starts an autonomous fix only for an eligible Phase 2B issue. If there is no eligible issue, it reports that no autonomous fix was started and exits successfully. A fix runs in an isolated worktree. The default branch is not modified, and no pull request is opened in this phase. Fixture tests use mocked SonarQube records and temporary repositories. They are not evidence that a production issue was fixed.
 
+## Phase 2D proposal
+
+```bash
+npm run propose
+```
+
+`npm run propose` scans the production project. If there is no eligible issue, it exits successfully without creating a branch, running a fix, or opening a pull request. After a successful Phase 2C fix, it re-runs tests, commits on the isolated branch, checks GitHub write access, waits for SonarQube analysis of that branch, and opens an unmerged pull request only when the quality gate is `OK`, the original issue is resolved, and no new blocker or critical issue appeared. Redline never merges the pull request.
+
+SonarQube Cloud automatic analysis currently analyses `main` and pull-request branches. It does not analyse a standalone fix branch. Phase 2D therefore refuses to open a pull request unless a real branch analysis result is returned. Fixture tests mock that analysis. A mocked result is not a live SonarQube validation.
+
 ## Configuration
 
 Copy `.env.example` to `.env`. Do not commit tokens. Tirion keeps its model credential in the local Tirion credential store.

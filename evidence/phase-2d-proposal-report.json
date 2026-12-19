@@ -1,0 +1,19 @@
+{
+  "started": false,
+  "status": "no_eligible_issue",
+  "reason": "No pull request was created.",
+  "issueKey": null,
+  "branch": null,
+  "commitSha": null,
+  "analysisId": null,
+  "qualityGate": null,
+  "issueResolved": null,
+  "newBlockingIssues": [],
+  "testsPassed": null,
+  "githubWriteAccess": true,
+  "pullRequestUrl": null,
+  "pullRequestCreated": false,
+  "defaultBranchShaBefore": "2d89b11c47a8d39aea6ebbd3317139e4ed6048ff",
+  "defaultBranchShaAfter": "2d89b11c47a8d39aea6ebbd3317139e4ed6048ff",
+  "mocked": false
+}

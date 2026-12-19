@@ -182,15 +182,76 @@ export class SonarClient {
     };
   }
 
-  async analyses(projectKey: string): Promise<readonly SonarAnalysis[]> {
+  async analyses(
+    projectKey: string,
+    options: { branch?: string; pullRequest?: string } = {},
+  ): Promise<readonly SonarAnalysis[]> {
+    const params = new URLSearchParams({ project: projectKey, ps: "10" });
+    if (options.branch) {
+      params.set("branch", options.branch);
+    }
+    if (options.pullRequest) {
+      params.set("pullRequest", options.pullRequest);
+    }
     const payload = await this.get<{
       analyses: Array<{ key: string; date: string; revision?: string }>;
-    }>(`project_analyses/search?project=${encodeURIComponent(projectKey)}&ps=10`);
+    }>(`project_analyses/search?${params.toString()}`);
     return payload.analyses.map((analysis) => ({
       key: analysis.key,
       date: analysis.date,
       ...(analysis.revision ? { revision: analysis.revision } : {}),
     }));
+  }
+
+  async searchScopedOpenIssues(
+    projectKey: string,
+    options: { branch?: string; pullRequest?: string; severities?: string } = {},
+  ): Promise<SonarIssueSearch> {
+    const issues: SonarIssue[] = [];
+    let page = 1;
+    let total = 0;
+    while (true) {
+      const params = new URLSearchParams({
+        componentKeys: projectKey,
+        resolved: "false",
+        ps: "100",
+        p: String(page),
+      });
+      if (options.branch) {
+        params.set("branch", options.branch);
+      }
+      if (options.pullRequest) {
+        params.set("pullRequest", options.pullRequest);
+      }
+      if (options.severities) {
+        params.set("severities", options.severities);
+      }
+      const payload = await this.get<Record<string, unknown>>(`issues/search?${params.toString()}`);
+      const parsed = readIssuePage(payload, page, 100);
+      total = parsed.total;
+      for (const raw of parsed.issues) {
+        issues.push(parseIssueRecord(raw));
+      }
+      if (parsed.issues.length === 0 || issues.length >= total) {
+        break;
+      }
+      page += 1;
+      if (page > 100) {
+        throw new Error("SonarQube issue pagination exceeded 100 pages.");
+      }
+    }
+    return { total, issues };
+  }
+
+  async findIssue(issueKey: string): Promise<SonarIssue | null> {
+    const payload = await this.get<Record<string, unknown>>(
+      `issues/search?issues=${encodeURIComponent(issueKey)}&ps=1`,
+    );
+    const page = readIssuePage(payload, 1, 1);
+    if (page.issues.length === 0) {
+      return null;
+    }
+    return parseIssueRecord(page.issues[0]);
   }
 
   private async get<T>(path: string): Promise<T> {
