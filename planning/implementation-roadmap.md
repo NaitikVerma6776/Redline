@@ -128,4 +128,6 @@ Phase 2D re-runs tests, commits on the isolated branch, waits for SonarQube anal
 
 SonarQube Cloud Free automatic analysis does not analyse a standalone non-main branch. Live pull-request creation therefore remains blocked until a real eligible issue exists and SonarQube returns an analysis for the fix. A mocked Phase 2D test is not a live end-to-end demonstration.
 
-Phase 2E adds persistent workflow state, Omega checkpoint recovery, bounded retries, duplicate-run protection, and an unattended runner. The six-hour qualification procedure is documented in `phase-2e-six-hour-procedure.md`. That run has not been executed yet. The dashboard is still out of scope.
+Phase 2E adds persistent workflow state, Omega checkpoint recovery, bounded retries, duplicate-run protection, and an unattended runner. The six-hour qualification procedure is documented in `phase-2e-six-hour-procedure.md`. That run has not been executed yet.
+
+Phase 2F adds a read-only local dashboard. It displays persisted workflow state, evidence, recovery events, and safety indicators. It does not orchestrate agents or change repository state.

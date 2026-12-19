@@ -74,6 +74,14 @@ npm run recover
 
 `npm run shift` starts the persistent Omega workflow. It checkpoints after each stage, resumes from the last verified checkpoint, retries transient failures a bounded number of times, and stops on SIGINT or SIGTERM. `npm run recover` continues an interrupted workflow and refuses to guess when the saved state is incomplete. The six-hour procedure is in `planning/phase-2e-six-hour-procedure.md`. A six-hour pass must not be claimed until six real hours of logs exist.
 
+## Phase 2F dashboard
+
+```bash
+npm run dashboard
+```
+
+`npm run dashboard` starts a read-only local monitor at `http://127.0.0.1:4173`. It reads persisted workflow state, evidence reports, and run logs. Missing data is shown as unavailable, not as zero. The page refreshes on `REDLINE_DASHBOARD_REFRESH_MS`. The dashboard does not start fixes, open pull requests, merge, or bypass quality gates. It does not display credentials or environment variables.
+
 ## Configuration
 
 Copy `.env.example` to `.env`. Do not commit tokens. Tirion keeps its model credential in the local Tirion credential store.

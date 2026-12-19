@@ -22,6 +22,8 @@ export interface RedlineConfig {
   readonly maxRuntimeMs: number;
   readonly retryAttempts: number;
   readonly stallMs: number;
+  readonly dashboardPort: number;
+  readonly dashboardRefreshMs: number;
 }
 
 export interface PublicRedlineConfig {
@@ -153,6 +155,8 @@ export function loadConfig(): RedlineConfig {
     maxRuntimeMs: parsePositiveInt(env("REDLINE_MAX_RUNTIME_MS"), 21_600_000),
     retryAttempts: parsePositiveInt(env("REDLINE_RETRY_ATTEMPTS"), 3),
     stallMs: parsePositiveInt(env("REDLINE_STALL_MS"), 300_000),
+    dashboardPort: parsePositiveInt(env("REDLINE_DASHBOARD_PORT"), 4173),
+    dashboardRefreshMs: parsePositiveInt(env("REDLINE_DASHBOARD_REFRESH_MS"), 5_000),
   };
 }
 

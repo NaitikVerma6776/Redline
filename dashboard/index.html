@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Redline dashboard</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <p class="eyebrow">Redline</p>
+        <h1>Workflow monitor</h1>
+      </div>
+      <p id="refresh-label" class="muted">Waiting for the first snapshot.</p>
+    </header>
+
+    <main>
+      <section>
+        <h2>Overview</h2>
+        <dl class="metrics" id="overview"></dl>
+      </section>
+
+      <section>
+        <h2>Live workflow</h2>
+        <dl class="details" id="live"></dl>
+      </section>
+
+      <section>
+        <h2>Issue and fix history</h2>
+        <div id="history"></div>
+      </section>
+
+      <section>
+        <h2>Recovery</h2>
+        <dl class="details" id="recovery"></dl>
+        <div id="recovery-events"></div>
+      </section>
+
+      <section>
+        <h2>Safety</h2>
+        <dl class="details" id="safety"></dl>
+      </section>
+    </main>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

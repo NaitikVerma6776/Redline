@@ -9,13 +9,16 @@ import { resumeShift, shiftPaths, writePhase2eReport } from "./workflow/engine.j
 import { createRunnerControl, inspectActiveWorkflow, installShutdownHandlers, runUnattendedShift } from "./workflow/runner.js";
 import { readSavedCheckpoint } from "./checkpoint-file.js";
 import { readWorkflowState, activeWorkflowPath } from "./workflow/state.js";
+import { startDashboardServer } from "./dashboard/server.js";
 import { join } from "node:path";
 
 async function main(): Promise<void> {
   const root = process.cwd();
   await loadDotEnv(root);
-  await loadWindowsUserSecrets();
   const [command, subcommand] = process.argv.slice(2);
+  if (command !== "dashboard") {
+    await loadWindowsUserSecrets();
+  }
   const config = loadConfig();
 
   if (command === "config" && subcommand === "show") {
@@ -146,7 +149,18 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error("Usage: redline <config show|adapters check|scan|fix|propose|shift|recover>");
+  if (command === "dashboard") {
+    const server = await startDashboardServer({
+      paths: redlinePaths(root),
+      port: config.dashboardPort,
+      refreshMs: config.dashboardRefreshMs,
+      stallMs: config.stallMs,
+    });
+    console.log(`Redline dashboard listening on http://127.0.0.1:${server.port}`);
+    return;
+  }
+
+  console.error("Usage: redline <config show|adapters check|scan|fix|propose|shift|recover|dashboard>");
   process.exitCode = 1;
 }
 

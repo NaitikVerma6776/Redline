@@ -19,7 +19,8 @@
     "fix": "tsx src/cli.ts fix",
     "propose": "tsx src/cli.ts propose",
     "shift": "tsx src/cli.ts shift",
-    "recover": "tsx src/cli.ts recover"
+    "recover": "tsx src/cli.ts recover",
+    "dashboard": "tsx src/cli.ts dashboard"
   },
   "dependencies": {
     "@future-agi/omega-core": "1.5.0",
