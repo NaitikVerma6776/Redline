@@ -7,7 +7,12 @@ import {
   currentSha,
   removeIsolatedWorktree,
 } from "../adapters/git.js";
-import { runRelevantRepositoryTests, runRepositoryTests } from "../adapters/tests.js";
+import {
+  formatTestEvidence,
+  repositoryTestFailureReason,
+  runRelevantRepositoryTests,
+  runRepositoryTests,
+} from "../adapters/tests.js";
 import { intendedRepository, type RedlineConfig } from "../config.js";
 import { appendRunLog, redactSecrets } from "../log.js";
 import type { RedlinePaths } from "../paths.js";
@@ -210,6 +215,7 @@ export async function runFixEngine(
   let toolCalls = 0;
   let testsStarted = false;
   let testPassed: boolean | null = null;
+  let files: readonly string[] = [];
   try {
     if (await exists(worktreePath)) {
       await removeIsolatedWorktree({
@@ -274,7 +280,7 @@ export async function runFixEngine(
       issue.filePath,
     );
 
-    const files = await changedFiles(worktreePath);
+    files = await changedFiles(worktreePath);
     if (files.length === 0) {
       throw new Error("Tirion made tool calls but no source file changed.");
     }
@@ -287,21 +293,17 @@ export async function runFixEngine(
 
     testsStarted = true;
     const relevant = await runRelevantRepositoryTests(worktreePath, issue.filePath);
-    await writeFile(
-      join(evidenceDir, "relevant-test-output.txt"),
-      `${relevant.command}\n${relevant.stdout}\n${relevant.stderr}`,
-      "utf8",
-    );
+    await writeFile(join(evidenceDir, "relevant-test-output.txt"), formatTestEvidence(relevant), "utf8");
     if (!relevant.passed) {
       testPassed = false;
-      throw new Error("Repository tests failed after the proposed fix.");
+      throw new Error(repositoryTestFailureReason(relevant, "fix"));
     }
 
     const tests = await runRepositoryTests(worktreePath);
-    await writeFile(join(evidenceDir, "test-output.txt"), `${tests.stdout}\n${tests.stderr}`, "utf8");
+    await writeFile(join(evidenceDir, "test-output.txt"), formatTestEvidence(tests), "utf8");
     if (!tests.passed) {
       testPassed = false;
-      throw new Error("Repository tests failed after the proposed fix.");
+      throw new Error(repositoryTestFailureReason(tests, "fix"));
     }
     testPassed = true;
 
@@ -343,7 +345,7 @@ export async function runFixEngine(
       issueKey: issue.key,
       branch,
       worktreePath: null,
-      changedFiles: [],
+      changedFiles: files,
       testPassed: testsStarted ? testPassed : null,
       toolCalls,
       defaultBranchShaBefore,

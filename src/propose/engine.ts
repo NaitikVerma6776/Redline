@@ -9,7 +9,7 @@ import {
 } from "../adapters/git.js";
 import { GitHubClient, type GitHubPullRequest, type GitHubWriteAccess } from "../adapters/github.js";
 import { gateAllowsProposal, SonarClient, type SonarAnalysis, type SonarIssue, type SonarQualityGate } from "../adapters/sonar.js";
-import { runRepositoryTests } from "../adapters/tests.js";
+import { repositoryTestFailureReason, runRepositoryTests } from "../adapters/tests.js";
 import { intendedRepository, type RedlineConfig } from "../config.js";
 import type { FixAttemptReport } from "../fix/engine.js";
 import { assertProductionFixTarget } from "../fix/engine.js";
@@ -211,7 +211,7 @@ export async function runProposalEngine(
     const tests = await runRepositoryTests(options.fix.worktreePath);
     testsPassed = tests.passed;
     if (!tests.passed) {
-      throw new Error("Repository tests failed before proposal.");
+      throw new Error(repositoryTestFailureReason(tests, "proposal"));
     }
 
     commitSha = await commitIsolatedChanges({

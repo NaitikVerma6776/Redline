@@ -4,6 +4,29 @@ export interface CommandResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly timedOut: boolean;
+}
+
+function stopProcessTree(pid: number | undefined): Promise<void> {
+  if (!pid) {
+    return Promise.resolve();
+  }
+  if (process.platform === "win32") {
+    return new Promise((resolve) => {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.on("close", () => resolve());
+      killer.on("error", () => resolve());
+    });
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // The process may already have exited.
+  }
+  return Promise.resolve();
 }
 
 export function runCommand(
@@ -23,11 +46,14 @@ export function runCommand(
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    let timedOut = false;
+    let treeStopped = Promise.resolve();
     const timer =
       options.timeoutMs === undefined
         ? undefined
         : setTimeout(() => {
-            child.kill();
+            timedOut = true;
+            treeStopped = stopProcessTree(child.pid);
           }, options.timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
@@ -42,10 +68,13 @@ export function runCommand(
       if (timer) {
         clearTimeout(timer);
       }
-      resolve({
-        exitCode: code ?? 1,
-        stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
+      void treeStopped.then(() => {
+        resolve({
+          exitCode: timedOut ? (code && code !== 0 ? code : 1) : (code ?? 1),
+          stdout: Buffer.concat(stdout).toString("utf8"),
+          stderr: Buffer.concat(stderr).toString("utf8"),
+          timedOut,
+        });
       });
     });
   });

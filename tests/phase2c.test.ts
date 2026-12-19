@@ -5,6 +5,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { currentSha } from "../src/adapters/git.js";
 import { runCommand } from "../src/adapters/process.js";
+import {
+  REPOSITORY_TEST_TIMEOUT_MS,
+  repositoryTestFailureReason,
+  runRelevantRepositoryTests,
+  runRepositoryTests,
+} from "../src/adapters/tests.js";
 import { loadConfig } from "../src/config.js";
 import { assertIssueEligible, runFixEngine } from "../src/fix/engine.js";
 import { extractTirionError, type TirionFixRunner } from "../src/fix/tirion-runner.js";
@@ -237,6 +243,8 @@ test("successful fixture fix requires investigation, tool calls, and passing tes
   assert.match(toolEvents, /investigatedBeforeEdit": true/);
   const relevant = await readFile(join(report.evidenceDir ?? "", "relevant-test-output.txt"), "utf8");
   assert.match(relevant, /node sample.test.js/);
+  assert.match(relevant, /exitCode=0/);
+  assert.match(relevant, /timedOut=false/);
   assert.equal(await exists(join(paths.evidence, "phase-2c-fix-report.json")), true);
 });
 
@@ -251,7 +259,9 @@ test("failed tests reject the proposed fix and clean up the worktree", async () 
   const { report, repo } = await runOnFixture(scan([sonarIssue()]), runner({ edit: true, fix: false }));
   assert.equal(report.status, "failed");
   assert.match(report.reason, /tests failed/);
+  assert.match(report.reason, /Exit code/);
   assert.equal(report.testPassed, false);
+  assert.deepEqual(report.changedFiles, ["sample.js"]);
   const worktrees = await runCommand("git", ["-C", repo, "worktree", "list"]);
   assert.equal(worktrees.stdout.includes("redline-fix-AaFixture1"), false);
 });
@@ -328,4 +338,97 @@ test("worktree creation uses an isolated branch", async () => {
   assert.equal(report.branch, "redline/fix-AaFixture1");
   assert.notEqual(report.branch, "main");
   assert.equal(await exists(report.worktreePath ?? ""), true);
+});
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function writeTestRepo(script: string, files: Record<string, string> = {}): Promise<string> {
+  const repo = await mkdtemp(join(tmpdir(), "redline-test-adapter-"));
+  await writeFile(
+    join(repo, "package.json"),
+    JSON.stringify({ name: "test-adapter-fixture", type: "module", scripts: { test: script } }, null, 2),
+    "utf8",
+  );
+  for (const [name, contents] of Object.entries(files)) {
+    await writeFile(join(repo, name), contents, "utf8");
+  }
+  return repo;
+}
+
+test("a genuinely passing repository test run returns success", async () => {
+  const repo = await writeTestRepo("node sample.test.js", {
+    "sample.test.js": "console.log('pass-fixture');\n",
+    "sample.js": "export const value = 1;\n",
+  });
+  const relevant = await runRelevantRepositoryTests(repo, "sample.js");
+  assert.equal(relevant.passed, true);
+  assert.equal(relevant.timedOut, false);
+  assert.equal(relevant.exitCode, 0);
+  const suite = await runRepositoryTests(repo);
+  assert.equal(suite.passed, true);
+  assert.equal(suite.timedOut, false);
+  assert.equal(suite.exitCode, 0);
+});
+
+test("a genuinely failing repository test run returns failure", async () => {
+  const repo = await writeTestRepo("node sample.test.js", {
+    "sample.test.js": "console.error('fail-fixture');\nprocess.exit(2);\n",
+    "sample.js": "export const value = 1;\n",
+  });
+  const relevant = await runRelevantRepositoryTests(repo, "sample.js");
+  assert.equal(relevant.passed, false);
+  assert.equal(relevant.timedOut, false);
+  assert.equal(relevant.exitCode, 2);
+  assert.equal(
+    repositoryTestFailureReason(relevant, "fix"),
+    "Repository tests failed after the proposed fix. Exit code 2.",
+  );
+  const suite = await runRepositoryTests(repo);
+  assert.equal(suite.passed, false);
+  assert.equal(suite.timedOut, false);
+  assert.notEqual(suite.exitCode, 0);
+});
+
+test("a timed-out repository test is reported as timeout and leaves no child process", async () => {
+  assert.ok(REPOSITORY_TEST_TIMEOUT_MS >= 300_000);
+  const repo = await writeTestRepo("node hang.js", {
+    "hang.js": [
+      "import { spawn } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      "writeFileSync('child.pid', String(child.pid));",
+      "setInterval(() => {}, 1000);",
+      "",
+    ].join("\n"),
+  });
+  const result = await runRepositoryTests(repo, 2_000);
+  assert.equal(result.timedOut, true);
+  assert.equal(result.passed, false);
+  assert.notEqual(result.exitCode, 0);
+  assert.equal(
+    repositoryTestFailureReason(result, "fix"),
+    "Repository tests timed out after the proposed fix.",
+  );
+  assert.equal(
+    repositoryTestFailureReason(result, "proposal"),
+    "Repository tests timed out before proposal.",
+  );
+  assert.equal(isTransientFailure(repositoryTestFailureReason(result, "fix")), true);
+
+  const pidPath = join(repo, "child.pid");
+  assert.equal(await exists(pidPath), true);
+  const childPid = Number.parseInt(await readFile(pidPath, "utf8"), 10);
+  assert.equal(Number.isFinite(childPid), true);
+  const deadline = Date.now() + 3_000;
+  while (processIsAlive(childPid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(processIsAlive(childPid), false);
 });
