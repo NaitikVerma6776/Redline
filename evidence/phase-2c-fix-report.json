@@ -1,0 +1,14 @@
+{
+  "started": false,
+  "status": "no_eligible_issue",
+  "reason": "No autonomous fix was started.",
+  "issueKey": null,
+  "branch": null,
+  "worktreePath": null,
+  "changedFiles": [],
+  "testPassed": null,
+  "toolCalls": 0,
+  "defaultBranchShaBefore": "d66691b31d6856c5da0625b0035e85c4916a26a0",
+  "defaultBranchShaAfter": "d66691b31d6856c5da0625b0035e85c4916a26a0",
+  "evidenceDir": null
+}

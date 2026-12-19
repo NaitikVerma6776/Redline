@@ -39,6 +39,22 @@ npm run adapters:check
 
 `npm run adapters:check` writes redacted evidence to `evidence/phase-2a-adapter-check.json`. The intended SonarQube project is `nightshift`. The disposable Phase 1.5 repository is rejected as the production target.
 
+## Phase 2B scan
+
+```bash
+npm run scan
+```
+
+`npm run scan` reads open issues and security hotspots from `NaitikVerma6776_nightshift` and writes `evidence/phase-2b-scan-report.json`. An empty issue list is a successful scan.
+
+## Phase 2C fix
+
+```bash
+npm run fix
+```
+
+`npm run fix` scans the production project and starts an autonomous fix only for an eligible Phase 2B issue. If there is no eligible issue, it reports that no autonomous fix was started and exits successfully. A fix runs in an isolated worktree. The default branch is not modified, and no pull request is opened in this phase. Fixture tests use mocked SonarQube records and temporary repositories. They are not evidence that a production issue was fixed.
+
 ## Configuration
 
 Copy `.env.example` to `.env`. Do not commit tokens. Tirion keeps its model credential in the local Tirion credential store.

@@ -1,0 +1,27 @@
+{
+  "mockedSonarData": true,
+  "productionIssueFixed": false,
+  "realTirion": true,
+  "note": "This demonstration used a mocked SonarQube-shaped issue record and a temporary fixture repository. It is not a production SonarQube fix.",
+  "fixtureRepo": "C:\\Users\\HP\\AppData\\Local\\Temp\\redline-phase2c-real-oNFZzR",
+  "fixtureShaBefore": "5a15078fcffdaffbd8f36b3bd3dc227eadbf84e9",
+  "fixtureShaAfter": "5a15078fcffdaffbd8f36b3bd3dc227eadbf84e9",
+  "productionShaBefore": "d66691b31d6856c5da0625b0035e85c4916a26a0",
+  "productionShaAfter": "d66691b31d6856c5da0625b0035e85c4916a26a0",
+  "report": {
+    "started": true,
+    "status": "succeeded",
+    "reason": "Tirion investigated, edited files with tool calls, and tests passed.",
+    "issueKey": "AaFixtureDemo1",
+    "branch": "redline/fix-AaFixtureDemo1",
+    "worktreePath": "C:\\Users\\HP\\AppData\\Local\\Temp\\redline-phase2c-worktrees-nYlmvu\\redline-fix-AaFixtureDemo1",
+    "changedFiles": [
+      "sample.js"
+    ],
+    "testPassed": true,
+    "toolCalls": 3,
+    "defaultBranchShaBefore": "5a15078fcffdaffbd8f36b3bd3dc227eadbf84e9",
+    "defaultBranchShaAfter": "5a15078fcffdaffbd8f36b3bd3dc227eadbf84e9",
+    "evidenceDir": "C:\\Users\\HP\\AppData\\Local\\Temp\\redline-phase2c-runtime-YqGjU3\\evidence\\phase2c-AaFixtureDemo1"
+  }
+}

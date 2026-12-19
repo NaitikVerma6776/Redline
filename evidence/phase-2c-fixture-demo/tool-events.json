@@ -1,0 +1,68 @@
+{
+  "toolCalls": 3,
+  "readCalls": 1,
+  "editCalls": 1,
+  "events": [
+    {
+      "type": "tool_call_started",
+      "name": "read_slice",
+      "status": null,
+      "callId": "call_3733155057540643612",
+      "paths": [
+        "sample.js",
+        "sample.test.js",
+        "package.json"
+      ],
+      "resultSummary": null
+    },
+    {
+      "type": "tool_call_completed",
+      "name": "read_slice",
+      "status": "Success",
+      "callId": "call_3733155057540643612",
+      "paths": [
+        "sample.js",
+        "sample.test.js",
+        "package.json"
+      ],
+      "resultSummary": "{\"tool\":\"read_slice\",\"batch\":true,\"requested\":3,\"count\":3,\"succeeded\":3,\"failed\":0,\"deferred\":0,\"results\":[{\"tool\":\"read_slice\",\"path\":\"sample.js\",\"offset\":0,\"end_byte\":81,\"start_line\":1,\"line_numbered\":true,\"bytes_returned\":81,\"total_bytes\":81,\"sha256\":\"291118a72dea4901a67eb5beb240cb5020bd7123ce81d19df02010d3ac1ac30b\",\"content\":\"1\\texport function max(a, b) {\\r\\n2\\t  if (a > a) {\\r\\n3\\t    return a;\\r\\n4\\t  }\\r\\n5\\t  return b;\\r\\n6\\t}\\r\\n\",\"request_index\":0},{\"tool\":\"read_slice\",\"path\":\"sample.…"
+    },
+    {
+      "type": "tool_call_started",
+      "name": "apply_patch",
+      "status": null,
+      "callId": "call_190332635958605099",
+      "paths": [
+        "sample.js"
+      ],
+      "resultSummary": null
+    },
+    {
+      "type": "tool_call_started",
+      "name": "shell",
+      "status": null,
+      "callId": "call_190332635958605099_then_run",
+      "paths": [],
+      "resultSummary": null
+    },
+    {
+      "type": "tool_call_completed",
+      "name": "shell",
+      "status": "Success",
+      "callId": "call_190332635958605099_then_run",
+      "paths": [],
+      "resultSummary": "{\"command\":\"npm test\",\"workdir\":\"\",\"timed_out\":false,\"exit_confirmed\":true,\"stdout\":\"\\n> test\\n> node sample.test.js\\n\\nmax tests passed\\n\",\"stderr\":\"\",\"truncated\":false,\"validation_verdict\":\"confirmed_pass\",\"validation_reason\":\"validation_exit_success\",\"validation_note\":\"the recognized validation command completed successfully\",\"exit_code\":0,\"sandbox\":{\"backend\":\"windows-restricted-token\",\"mode\":\"best_effort\",\"network\":\"denied\",\"network_resolution\":{\"basis\":\"unclassified_policy_denial\",\"effecti…"
+    },
+    {
+      "type": "tool_call_completed",
+      "name": "apply_patch",
+      "status": "Success",
+      "callId": "call_190332635958605099",
+      "paths": [
+        "sample.js"
+      ],
+      "resultSummary": "{\"dry_run\":false,\"plan_id\":null,\"patch_format\":\"search_replace\",\"operations\":[{\"patch_index\":0,\"kind\":\"search_replace\",\"path\":\"sample.js\",\"matches\":1,\"allow_multiple\":false,\"bytes_delta\":0}],\"files\":[{\"path\":\"sample.js\",\"before_sha256\":\"291118a72dea4901a67eb5beb240cb5020bd7123ce81d19df02010d3ac1ac30b\",\"after_sha256\":\"e501cc3950d7ea613861803aa4ec4c75c8e153b309553f5a5125c743c29405a7\",\"bytes_before\":81,\"bytes_after\":81,\"changed\":true,\"line_changes\":[[2,1,2,1]]}],\"locality\":{\"checked\":false,\"status\"…"
+    }
+  ],
+  "investigatedBeforeEdit": true
+}

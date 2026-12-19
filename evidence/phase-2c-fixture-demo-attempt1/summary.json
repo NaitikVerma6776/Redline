@@ -1,0 +1,25 @@
+{
+  "mockedSonarData": true,
+  "productionIssueFixed": false,
+  "realTirion": true,
+  "note": "This demonstration used a mocked SonarQube-shaped issue record and a temporary fixture repository. It is not a production SonarQube fix.",
+  "fixtureRepo": "C:\\Users\\HP\\AppData\\Local\\Temp\\redline-phase2c-real-vBfJms",
+  "fixtureShaBefore": "f2aa6bf7efb6dcc1896f9414de749bf85e32f61e",
+  "fixtureShaAfter": "f2aa6bf7efb6dcc1896f9414de749bf85e32f61e",
+  "productionShaBefore": "d66691b31d6856c5da0625b0035e85c4916a26a0",
+  "productionShaAfter": "d66691b31d6856c5da0625b0035e85c4916a26a0",
+  "report": {
+    "started": true,
+    "status": "failed",
+    "reason": "Tirion exited 143.",
+    "issueKey": "AaFixtureDemo1",
+    "branch": "redline/fix-AaFixtureDemo1",
+    "worktreePath": null,
+    "changedFiles": [],
+    "testPassed": false,
+    "toolCalls": 3,
+    "defaultBranchShaBefore": "f2aa6bf7efb6dcc1896f9414de749bf85e32f61e",
+    "defaultBranchShaAfter": "f2aa6bf7efb6dcc1896f9414de749bf85e32f61e",
+    "evidenceDir": "C:\\Users\\HP\\AppData\\Local\\Temp\\redline-phase2c-runtime-Kd7wbE\\evidence\\phase2c-AaFixtureDemo1"
+  }
+}

@@ -1,6 +1,10 @@
 import { loadConfig, loadDotEnv, loadWindowsUserSecrets, publicConfig } from "./config.js";
 import { redlinePaths } from "./paths.js";
 import { runAdapterCheck } from "./adapters/check.js";
+import { SonarClient } from "./adapters/sonar.js";
+import { scanProductionProject, writeScanReport } from "./scan/scanner.js";
+import { assertProductionFixTarget, runFixEngine } from "./fix/engine.js";
+import { join } from "node:path";
 
 async function main(): Promise<void> {
   const root = process.cwd();
@@ -23,7 +27,36 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.error("Usage: redline <config show|adapters check>");
+  if (command === "scan") {
+    const client = new SonarClient(config.sonarHostUrl, config.sonarToken);
+    const report = await scanProductionProject(config, client);
+    const reportPath = await writeScanReport(redlinePaths(root), report);
+    console.log(JSON.stringify({ reportPath, report }, null, 2));
+    if (report.scannerStatus !== "success") {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (command === "fix") {
+    assertProductionFixTarget(root);
+    const client = new SonarClient(config.sonarHostUrl, config.sonarToken);
+    const scan = await scanProductionProject(config, client);
+    await writeScanReport(redlinePaths(root), scan);
+    const report = await runFixEngine(config, redlinePaths(root), scan, {
+      repoPath: root,
+      defaultBranch: "main",
+      startPoint: "HEAD",
+      worktreeRoot: join(root, ".omega", "worktrees"),
+    });
+    console.log(JSON.stringify(report, null, 2));
+    if (report.status === "failed" || report.status === "rejected") {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  console.error("Usage: redline <config show|adapters check|scan|fix>");
   process.exitCode = 1;
 }
 

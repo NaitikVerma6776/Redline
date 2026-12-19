@@ -1,0 +1,7 @@
+tirion: repo profile created: C:\Users\HP\AppData\Local\Temp\redline-phase2c-worktrees-EXSAHQ\redline-fix-AaFixtureDemo1; languages: JavaScript 2; packages: npm; commands: test: npm test; semantic: JavaScript=supported; ignored: vcs_metadata 1 paths
+tirion: session sess_9da0f94650a0fc00
+tirion: gemini-4-hydrogen via google, Build, Workspace, --prompt-permission-mode fail-on-ask
+
+warning: --timeout elapsed; cancelling the run and finalizing the session
+error: the run's time limit ended it while the provider was being retried (--timeout 7m 00s): server error; the provider's last refusal: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.
+  next: retry it in the session with `tirion --resume sess_9da0f94650a0fc00`

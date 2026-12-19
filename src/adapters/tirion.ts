@@ -22,7 +22,7 @@ export interface TirionProbe {
   readonly build: TirionBuildSelection;
 }
 
-function tirionEnv(): NodeJS.ProcessEnv {
+export function tirionEnv(): NodeJS.ProcessEnv {
   const allowed = [
     "PATH",
     "PATHEXT",

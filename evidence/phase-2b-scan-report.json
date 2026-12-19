@@ -1,0 +1,14 @@
+{
+  "repository": "NaitikVerma6776/nightshift",
+  "projectKey": "NaitikVerma6776_nightshift",
+  "analysisId": "6f86b33c-894b-4702-8539-33f785a938ac",
+  "scannedAt": "2026-12-19T06:55:11.882Z",
+  "totalIssues": 0,
+  "countsByType": {},
+  "countsBySeverity": {},
+  "issues": [],
+  "manualReview": [],
+  "scannerStatus": "success",
+  "eligibleForPhase2C": false,
+  "error": null
+}

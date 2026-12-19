@@ -70,3 +70,22 @@ export async function createIsolatedWorktree(options: {
   assertIsolatedBranch(branch, options.defaultBranch);
   return { branch, worktreePath: options.worktreePath, startSha };
 }
+
+export async function changedFiles(repo: string): Promise<readonly string[]> {
+  const output = await git(repo, ["diff", "--name-only"]);
+  const untracked = await git(repo, ["ls-files", "--others", "--exclude-standard"]);
+  return [...new Set([...output.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter(Boolean))];
+}
+
+export async function removeIsolatedWorktree(options: {
+  readonly repo: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly defaultBranch: string;
+}): Promise<void> {
+  assertIsolatedBranch(options.branch, options.defaultBranch);
+  await runCommand("git", ["-C", options.repo, "worktree", "remove", "--force", options.worktreePath], {
+    timeoutMs: 30_000,
+  });
+  await runCommand("git", ["-C", options.repo, "branch", "-D", options.branch], { timeoutMs: 15_000 });
+}

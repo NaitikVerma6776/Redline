@@ -48,16 +48,34 @@ export function gateAllowsProposal(status: QualityGateStatus): boolean {
   return status === "OK";
 }
 
+export interface SonarIssuePage {
+  readonly total: number;
+  readonly page: number;
+  readonly pageSize: number;
+  readonly issues: readonly unknown[];
+}
+
+export interface SonarHotspotPage {
+  readonly total: number;
+  readonly page: number;
+  readonly pageSize: number;
+  readonly hotspots: readonly unknown[];
+}
+
+export type SonarFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
 export class SonarClient {
   readonly hostUrl: string;
   readonly #token: string;
+  readonly #fetch: SonarFetch;
 
-  constructor(hostUrl: string, token: string) {
+  constructor(hostUrl: string, token: string, fetchImpl: SonarFetch = fetch) {
     if (!token) {
       throw new Error("SONAR_TOKEN is required for the SonarQube adapter.");
     }
     this.hostUrl = hostUrl.replace(/\/$/, "");
     this.#token = token;
+    this.#fetch = fetchImpl;
   }
 
   async validate(): Promise<{ valid: boolean }> {
@@ -72,34 +90,68 @@ export class SonarClient {
   }
 
   async searchOpenIssues(projectKey: string): Promise<SonarIssueSearch> {
-    const payload = await this.get<{
-      total: number;
-      issues: Array<{
-        key: string;
-        rule: string;
-        severity: string;
-        type: string;
-        component: string;
-        message: string;
-        status: string;
-        line?: number;
-      }>;
-    }>(
-      `issues/search?componentKeys=${encodeURIComponent(projectKey)}&resolved=false&ps=50`,
-    );
+    const page = await this.searchOpenIssuesPage(projectKey, 1, 50);
     return {
-      total: payload.total,
-      issues: payload.issues.map((issue) => ({
-        key: issue.key,
-        rule: issue.rule,
-        severity: issue.severity,
-        type: issue.type,
-        component: issue.component,
-        message: issue.message,
-        status: issue.status,
-        line: issue.line ?? null,
-      })),
+      total: page.total,
+      issues: page.issues.map((issue) => parseIssueRecord(issue)),
     };
+  }
+
+  async searchOpenIssuesPage(projectKey: string, page: number, pageSize: number): Promise<SonarIssuePage> {
+    const payload = await this.get<Record<string, unknown>>(
+      `issues/search?componentKeys=${encodeURIComponent(projectKey)}&resolved=false&ps=${pageSize}&p=${page}`,
+    );
+    return readIssuePage(payload, page, pageSize);
+  }
+
+  async searchAllOpenIssues(projectKey: string, pageSize = 100): Promise<SonarIssueSearch> {
+    const issues: SonarIssue[] = [];
+    let page = 1;
+    let total = 0;
+    while (true) {
+      const result = await this.searchOpenIssuesPage(projectKey, page, pageSize);
+      total = result.total;
+      for (const raw of result.issues) {
+        issues.push(parseIssueRecord(raw));
+      }
+      if (result.issues.length === 0 || issues.length >= total) {
+        break;
+      }
+      page += 1;
+      if (page > 100) {
+        throw new Error("SonarQube issue pagination exceeded 100 pages.");
+      }
+    }
+    return { total, issues };
+  }
+
+  async searchOpenHotspotsPage(projectKey: string, page: number, pageSize: number): Promise<SonarHotspotPage> {
+    const payload = await this.get<Record<string, unknown>>(
+      `hotspots/search?projectKey=${encodeURIComponent(projectKey)}&status=TO_REVIEW&ps=${pageSize}&p=${page}`,
+    );
+    return readHotspotPage(payload, page, pageSize);
+  }
+
+  async searchAllOpenHotspots(projectKey: string, pageSize = 100): Promise<{
+    total: number;
+    hotspots: readonly unknown[];
+  }> {
+    const hotspots: unknown[] = [];
+    let page = 1;
+    let total = 0;
+    while (true) {
+      const result = await this.searchOpenHotspotsPage(projectKey, page, pageSize);
+      total = result.total;
+      hotspots.push(...result.hotspots);
+      if (result.hotspots.length === 0 || hotspots.length >= total) {
+        break;
+      }
+      page += 1;
+      if (page > 100) {
+        throw new Error("SonarQube hotspot pagination exceeded 100 pages.");
+      }
+    }
+    return { total, hotspots };
   }
 
   async qualityGate(
@@ -142,7 +194,7 @@ export class SonarClient {
   }
 
   private async get<T>(path: string): Promise<T> {
-    const response = await fetch(`${this.hostUrl}/api/${path}`, {
+    const response = await this.#fetch(`${this.hostUrl}/api/${path}`, {
       headers: { Authorization: `Bearer ${this.#token}` },
     });
     if (!response.ok) {
@@ -150,4 +202,69 @@ export class SonarClient {
     }
     return (await response.json()) as T;
   }
+}
+
+function readTotal(payload: Record<string, unknown>): number | null {
+  if (typeof payload.total === "number") {
+    return payload.total;
+  }
+  const paging = payload.paging;
+  if (paging && typeof paging === "object" && typeof (paging as { total?: unknown }).total === "number") {
+    return (paging as { total: number }).total;
+  }
+  return null;
+}
+
+function readIssuePage(payload: Record<string, unknown>, page: number, pageSize: number): SonarIssuePage {
+  const total = readTotal(payload);
+  if (total === null || !Array.isArray(payload.issues)) {
+    throw new Error("Invalid SonarQube issue search response.");
+  }
+  return {
+    total,
+    page,
+    pageSize,
+    issues: payload.issues,
+  };
+}
+
+function readHotspotPage(payload: Record<string, unknown>, page: number, pageSize: number): SonarHotspotPage {
+  const total = readTotal(payload);
+  if (total === null || !Array.isArray(payload.hotspots)) {
+    throw new Error("Invalid SonarQube hotspot search response.");
+  }
+  return {
+    total,
+    page,
+    pageSize,
+    hotspots: payload.hotspots,
+  };
+}
+
+function parseIssueRecord(raw: unknown): SonarIssue {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Invalid SonarQube issue record.");
+  }
+  const issue = raw as Record<string, unknown>;
+  if (
+    typeof issue.key !== "string" ||
+    typeof issue.rule !== "string" ||
+    typeof issue.severity !== "string" ||
+    typeof issue.type !== "string" ||
+    typeof issue.component !== "string" ||
+    typeof issue.message !== "string" ||
+    typeof issue.status !== "string"
+  ) {
+    throw new Error("Invalid SonarQube issue record.");
+  }
+  return {
+    key: issue.key,
+    rule: issue.rule,
+    severity: issue.severity,
+    type: issue.type,
+    component: issue.component,
+    message: issue.message,
+    status: issue.status,
+    line: typeof issue.line === "number" ? issue.line : null,
+  };
 }
