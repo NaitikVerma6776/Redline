@@ -43,6 +43,12 @@ const DISPOSABLE_REPOS = new Set([
   "redline-phase1-probe-20261218193744",
 ]);
 
+const DISPOSABLE_SONAR_PROJECTS = new Set([
+  "NaitikVerma6776_redline-phase15-sonar",
+]);
+
+export const NIGHTSHIFT_SONAR_PROJECT_KEY = "NaitikVerma6776_nightshift";
+
 function env(name: string, fallback = ""): string {
   return process.env[name]?.trim() || fallback;
 }
@@ -116,6 +122,12 @@ export function loadConfig(): RedlineConfig {
       `Refusing disposable Phase 1 repository ${githubRepo} as the Redline production target.`,
     );
   }
+  const sonarProjectKey = env("SONAR_PROJECT_KEY", NIGHTSHIFT_SONAR_PROJECT_KEY);
+  if (DISPOSABLE_SONAR_PROJECTS.has(sonarProjectKey)) {
+    throw new Error(
+      `Refusing disposable Phase 1.5 Sonar project ${sonarProjectKey} as the Redline production target.`,
+    );
+  }
 
   return {
     mode,
@@ -123,7 +135,7 @@ export function loadConfig(): RedlineConfig {
     githubRepo,
     sonarHostUrl: env("SONAR_HOST_URL", "https://sonarcloud.io").replace(/\/$/, ""),
     sonarOrganization: env("SONAR_ORGANIZATION", "naitikverma6776"),
-    sonarProjectKey: env("SONAR_PROJECT_KEY"),
+    sonarProjectKey,
     sonarToken: env("SONAR_TOKEN", env("SONARQUBE_TOKEN")),
     githubToken: env("GITHUB_TOKEN", env("GH_TOKEN")),
     tirionPath: env("TIRION_PATH", defaultTirionPath()),

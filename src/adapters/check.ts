@@ -51,10 +51,14 @@ export async function runAdapterCheck(
       blockers.push(
         `SonarQube project ${String(sonar.intendedProjectKey)} is not imported. The disposable Phase 1.5 project is not the production target.`,
       );
-    } else if (config.sonarProjectKey) {
-      const issues = await client.searchOpenIssues(config.sonarProjectKey);
-      const gate = await client.qualityGate(config.sonarProjectKey, { branch: "main" });
+    } else {
+      const projectKey = config.sonarProjectKey || intendedKey;
+      const issues = await client.searchOpenIssues(projectKey);
+      const analyses = await client.analyses(projectKey);
+      const gate = await client.qualityGate(projectKey, { branch: "main" });
       sonar.openIssueTotal = issues.total;
+      sonar.latestAnalysisKey = analyses[0]?.key ?? null;
+      sonar.latestAnalysisRevision = analyses[0]?.revision ?? null;
       sonar.gateStatus = gate.status;
     }
   } catch (error) {

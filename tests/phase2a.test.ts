@@ -108,7 +108,11 @@ test("live adapter check uses real Omega, SonarQube, Tirion, and GitHub", async 
   const result = await runAdapterCheck(config, redlinePaths(process.cwd()));
 
   assert.equal(result.target, "NaitikVerma6776/nightshift");
+  assert.equal(config.sonarProjectKey, "NaitikVerma6776_nightshift");
   assert.equal(result.sonar.authValid, true);
+  assert.equal(result.sonar.intendedProjectPresent, true);
+  assert.equal(typeof result.sonar.openIssueTotal, "number");
+  assert.equal(typeof result.sonar.gateStatus, "string");
   assert.equal(result.github.fullName, "NaitikVerma6776/nightshift");
   assert.equal(result.tirion.buildProvider, "google");
   assert.equal(result.tirion.buildModel, "gemini-4-hydrogen");
@@ -117,13 +121,19 @@ test("live adapter check uses real Omega, SonarQube, Tirion, and GitHub", async 
   assert.equal(result.omega.status, "succeeded");
   assert.equal(result.omega.checkpointPhase, "finished");
   assert.equal(JSON.stringify(result).includes(config.sonarToken), false);
+  assert.equal(result.ok, true);
+});
 
-  // nightshift is not imported into SonarQube yet. That is a recorded blocker, not a fake success.
-  if (result.sonar.intendedProjectPresent !== true) {
-    assert.equal(result.ok, false);
-    assert.equal(
-      result.blockers.some((blocker) => blocker.includes("not imported")),
-      true,
-    );
+test("disposable Phase 1.5 Sonar project is rejected as the production target", () => {
+  const previous = process.env.SONAR_PROJECT_KEY;
+  process.env.SONAR_PROJECT_KEY = "NaitikVerma6776_redline-phase15-sonar";
+  try {
+    assert.throws(() => loadConfig(), /disposable Phase 1.5 Sonar project/);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.SONAR_PROJECT_KEY;
+    } else {
+      process.env.SONAR_PROJECT_KEY = previous;
+    }
   }
 });
