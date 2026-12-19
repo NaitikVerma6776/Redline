@@ -1,0 +1,67 @@
+{
+    "sources":  [
+                    {
+                        "line":  1,
+                        "code":  "\u003cspan class=\"k\"\u003eexport\u003c/span\u003e \u003cspan class=\"k\"\u003efunction\u003c/span\u003e \u003cspan class=\"sym-1 sym\"\u003emax\u003c/span\u003e(\u003cspan class=\"sym-2 sym\"\u003ea\u003c/span\u003e, \u003cspan class=\"sym-3 sym\"\u003eb\u003c/span\u003e) \u003cspan class=\"sym-4 sym\"\u003e{\u003c/span\u003e",
+                        "scmRevision":  "3260c58cbf17c4b7220495f703e132e504e283ca",
+                        "scmAuthor":  "naitikverma5207@gmail.com",
+                        "scmDate":  "2026-12-18T17:11:27+0000",
+                        "duplicated":  false,
+                        "isNew":  false
+                    },
+                    {
+                        "line":  2,
+                        "code":  "  \u003cspan class=\"k\"\u003eif\u003c/span\u003e (\u003cspan class=\"sym-2 sym\"\u003ea\u003c/span\u003e \u0026gt; \u003cspan class=\"sym-3 sym\"\u003eb\u003c/span\u003e) \u003cspan class=\"sym-5 sym\"\u003e{\u003c/span\u003e",
+                        "scmRevision":  "278cb236f8b822762518fa92d349bbb1eaef7334",
+                        "scmAuthor":  "naitikverma5207@gmail.com",
+                        "scmDate":  "2026-12-18T17:24:10+0000",
+                        "duplicated":  false,
+                        "isNew":  true
+                    },
+                    {
+                        "line":  3,
+                        "code":  "    \u003cspan class=\"k\"\u003ereturn\u003c/span\u003e \u003cspan class=\"sym-2 sym\"\u003ea\u003c/span\u003e;",
+                        "scmRevision":  "3260c58cbf17c4b7220495f703e132e504e283ca",
+                        "scmAuthor":  "naitikverma5207@gmail.com",
+                        "scmDate":  "2026-12-18T17:11:27+0000",
+                        "duplicated":  false,
+                        "isNew":  false
+                    },
+                    {
+                        "line":  4,
+                        "code":  "  \u003cspan class=\"sym-5 sym\"\u003e}\u003c/span\u003e",
+                        "scmRevision":  "15b888f041c702c04cebe2c0a2851a4519fe3b4f",
+                        "scmAuthor":  "probe@example.invalid",
+                        "scmDate":  "2026-12-18T15:54:27+0000",
+                        "duplicated":  false,
+                        "isNew":  false
+                    },
+                    {
+                        "line":  5,
+                        "code":  "  \u003cspan class=\"k\"\u003ereturn\u003c/span\u003e \u003cspan class=\"sym-3 sym\"\u003eb\u003c/span\u003e;",
+                        "scmRevision":  "3260c58cbf17c4b7220495f703e132e504e283ca",
+                        "scmAuthor":  "naitikverma5207@gmail.com",
+                        "scmDate":  "2026-12-18T17:11:27+0000",
+                        "duplicated":  false,
+                        "isNew":  false
+                    },
+                    {
+                        "line":  6,
+                        "code":  "\u003cspan class=\"sym-4 sym\"\u003e}\u003c/span\u003e",
+                        "scmRevision":  "15b888f041c702c04cebe2c0a2851a4519fe3b4f",
+                        "scmAuthor":  "probe@example.invalid",
+                        "scmDate":  "2026-12-18T15:54:27+0000",
+                        "duplicated":  false,
+                        "isNew":  false
+                    },
+                    {
+                        "line":  7,
+                        "code":  "",
+                        "scmRevision":  "15b888f041c702c04cebe2c0a2851a4519fe3b4f",
+                        "scmAuthor":  "probe@example.invalid",
+                        "scmDate":  "2026-12-18T15:54:27+0000",
+                        "duplicated":  false,
+                        "isNew":  false
+                    }
+                ]
+}

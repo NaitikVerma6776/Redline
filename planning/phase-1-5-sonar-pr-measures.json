@@ -1,0 +1,39 @@
+{
+    "component":  {
+                      "id":  "AaKKLv-774XdTG8PK6G0",
+                      "key":  "NaitikVerma6776_redline-phase15-sonar",
+                      "name":  "redline-phase15-sonar",
+                      "qualifier":  "TRK",
+                      "measures":  [
+                                       {
+                                           "metric":  "reliability_rating",
+                                           "value":  "1.0",
+                                           "bestValue":  true
+                                       },
+                                       {
+                                           "metric":  "alert_status",
+                                           "value":  "OK"
+                                       },
+                                       {
+                                           "metric":  "bugs",
+                                           "value":  "0",
+                                           "bestValue":  true
+                                       },
+                                       {
+                                           "metric":  "code_smells",
+                                           "value":  "0",
+                                           "bestValue":  true
+                                       },
+                                       {
+                                           "metric":  "ncloc",
+                                           "value":  "6"
+                                       },
+                                       {
+                                           "metric":  "vulnerabilities",
+                                           "value":  "0",
+                                           "bestValue":  true
+                                       }
+                                   ],
+                      "pullRequest":  "1"
+                  }
+}

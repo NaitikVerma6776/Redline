@@ -1,0 +1,29 @@
+{
+  "name": "nightwatch-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NightWatch AI: an autonomous open-source maintenance crew that runs on Omega.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "smoke": "tsx src/smoke/minimal-workflow.ts",
+    "drill:crash": "tsx src/smoke/crash-drill.ts",
+    "probe:subagent": "tsx src/smoke/subagent-probe.ts",
+    "redline": "tsx src/cli.ts",
+    "adapters:check": "tsx src/cli.ts adapters check"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "1.5.0",
+    "@future-agi/omega-memory": "1.5.0",
+    "@future-agi/omega-sdk": "1.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,72 @@
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+import { runCommand } from "./process.js";
+
+export class GitSafetyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GitSafetyError";
+  }
+}
+
+async function git(repo: string, args: readonly string[]): Promise<string> {
+  const result = await runCommand("git", ["-C", repo, ...args], { timeoutMs: 30_000 });
+  if (result.exitCode !== 0) {
+    throw new GitSafetyError(result.stderr.trim() || result.stdout.trim() || `git ${args.join(" ")} failed`);
+  }
+  return result.stdout.trim();
+}
+
+export function assertIsolatedBranch(branch: string, defaultBranch: string): void {
+  if (!branch || branch === defaultBranch || branch === "main" || branch === "master") {
+    throw new GitSafetyError(
+      `Refusing to modify default branch ${defaultBranch}. Use an isolated branch or worktree.`,
+    );
+  }
+}
+
+export async function currentBranch(repo: string): Promise<string> {
+  return git(repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
+
+export async function currentSha(repo: string): Promise<string> {
+  return git(repo, ["rev-parse", "HEAD"]);
+}
+
+export async function defaultBranchName(repo: string): Promise<string> {
+  try {
+    const remoteHead = await git(repo, ["symbolic-ref", "refs/remotes/origin/HEAD"]);
+    return remoteHead.replace("refs/remotes/origin/", "");
+  } catch {
+    return "main";
+  }
+}
+
+export async function assertRepoNotOnDefaultBranchForWrite(repo: string): Promise<void> {
+  const branch = await currentBranch(repo);
+  const defaultBranch = await defaultBranchName(repo);
+  assertIsolatedBranch(branch, defaultBranch);
+}
+
+export async function createIsolatedWorktree(options: {
+  readonly repo: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly startPoint: string;
+  readonly defaultBranch: string;
+}): Promise<{ branch: string; worktreePath: string; startSha: string }> {
+  assertIsolatedBranch(options.branch, options.defaultBranch);
+  await mkdir(dirname(options.worktreePath), { recursive: true });
+  const startSha = await git(options.repo, ["rev-parse", options.startPoint]);
+  await git(options.repo, [
+    "worktree",
+    "add",
+    "-b",
+    options.branch,
+    options.worktreePath,
+    options.startPoint,
+  ]);
+  const branch = await currentBranch(options.worktreePath);
+  assertIsolatedBranch(branch, options.defaultBranch);
+  return { branch, worktreePath: options.worktreePath, startSha };
+}

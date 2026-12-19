@@ -1,0 +1,588 @@
+{
+  "schema_version": 1,
+  "session_id": "sess_aab8cc099d8273ea",
+  "outcome": {
+    "status": "completed"
+  },
+  "exit_code": 0,
+  "exit_classification": "success",
+  "turn_ids": [
+    "turn-1"
+  ],
+  "final_text": "Fixed the SonarQube `javascript:S1764` issue (`AaKKJyhuL0VCe_UGVnpa`) in `sample.js`:\n\n- **Change**: Updated line 2 in `sample.js` from `if (a > a) {` to `if (a > b) {`, preserving the exported `max` function and existing `sample.test.js` behavior.\n- **Verification**: Ran `npm test` (`node sample.test.js`), which exited with code `0` and output `max tests passed`.\n- **Git state**: Left the change uncommitted in `sample.js` as requested (no commit, push, or PR created).",
+  "stop_reason": "end_turn",
+  "tools": {
+    "calls": 3,
+    "successes": 3,
+    "errors": 0,
+    "denials": 0
+  },
+  "permissions": {
+    "mode": "fail-on-ask",
+    "auto_approved": 0,
+    "denied": 0
+  },
+  "usage": {
+    "pricing_status": [
+      {
+        "provider": "google",
+        "provider_profile": "google",
+        "model": "gemini-4-hydrogen",
+        "pricing": {
+          "origin": "models_dev_reference",
+          "estimate_only": false,
+          "accounting_unavailable": false
+        },
+        "reference_input_usd_micros_per_mtok": 1500000,
+        "reference_output_usd_micros_per_mtok": 7500000,
+        "usd_origin": "local_estimate",
+        "service_tier": "default",
+        "accounting_available": true,
+        "pin_rate_config_path": [
+          "base_model_facts",
+          "google:gemini-4-hydrogen"
+        ]
+      }
+    ],
+    "turn": {
+      "input_tokens": 34215,
+      "output_tokens": 394,
+      "reasoning_output_tokens": 137,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": null,
+      "estimated_usd_micros": 54275,
+      "usd_origin": "local_estimate",
+      "pricing": [
+        {
+          "origin": "models_dev_reference",
+          "estimate_only": false,
+          "accounting_unavailable": false
+        }
+      ],
+      "applied_pricing": [
+        {
+          "provider": "google",
+          "model": "gemini-4-hydrogen",
+          "metadata": {
+            "reference_source": {
+              "store": "disk_cache",
+              "url": "https://models.dev/api.json",
+              "captured_at": 1797608252
+            },
+            "rates": {
+              "input": 1500000,
+              "output": 7500000,
+              "cache_read": 75000,
+              "cache_write": null,
+              "cache_write_1h": null,
+              "context_overflow": []
+            },
+            "field_sources": {
+              "cache_read": "models_dev",
+              "context_overflow": "bundled",
+              "input": "models_dev",
+              "output": "models_dev"
+            },
+            "source_models": {
+              "models_dev": {
+                "provider": "google",
+                "model": "gemini-4-hydrogen"
+              },
+              "bundled": {
+                "provider": "google",
+                "model": "gemini-4-hydrogen"
+              }
+            },
+            "legacy_replacement": false,
+            "adjustments": [],
+            "accounting_unavailable": false,
+            "estimate_only": false
+          }
+        }
+      ],
+      "priced_provider_calls": 3,
+      "pricing_coverage_unknown": true,
+      "provider_request_attempts": 4,
+      "failed_provider_requests": 1,
+      "provider_tool_items_raw": 2,
+      "provider_tool_calls_effective": 2,
+      "provider_requests": [
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 1,
+          "logical_request_sequence": 1,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-4-hydrogen",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 10971,
+          "cached_input_tokens": 0,
+          "output_tokens": 69,
+          "reasoning_output_tokens": 27,
+          "estimated_input_tokens": 11449,
+          "gate_input_tokens": 8663,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 10918,
+          "actual_context_utilization_millionths": 10528,
+          "estimated_usd_micros": 16973,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served",
+          "provider_tool_items_raw": 1,
+          "provider_tool_calls_effective": 1
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 2,
+          "logical_request_sequence": 2,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "dispatch_evidence": "transport_dispatch",
+          "failure_phase": "headers",
+          "failure_kind": "transport",
+          "failure_retryability": "terminal",
+          "settlement": "retried",
+          "usage_authority": "unavailable",
+          "usage_unavailable_reason": "attempt_not_accepted",
+          "estimated_input_tokens": 11096,
+          "gate_input_tokens": 11217,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 10581,
+          "cost_unavailable_reason": "pricing_unavailable",
+          "service_tier": "standard",
+          "service_tier_source": "requested"
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 3,
+          "logical_request_sequence": 2,
+          "attempt": 2,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-4-hydrogen",
+          "retry_of_sequence": 2,
+          "retry_reason": "stream_reconnect",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 11413,
+          "cached_input_tokens": 0,
+          "output_tokens": 127,
+          "reasoning_output_tokens": 60,
+          "estimated_input_tokens": 11096,
+          "gate_input_tokens": 11217,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 10581,
+          "actual_context_utilization_millionths": 11005,
+          "estimated_usd_micros": 18071,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served",
+          "provider_tool_items_raw": 1,
+          "provider_tool_calls_effective": 1
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 4,
+          "logical_request_sequence": 3,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-4-hydrogen",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 11831,
+          "cached_input_tokens": 0,
+          "output_tokens": 198,
+          "reasoning_output_tokens": 50,
+          "estimated_input_tokens": 11738,
+          "gate_input_tokens": 11744,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 11194,
+          "actual_context_utilization_millionths": 11471,
+          "estimated_usd_micros": 19231,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served"
+        }
+      ],
+      "unpriced_provider_cost_exposure_usd_micros": 508639,
+      "unpriced_provider_cost_exposure_attempts": 1
+    },
+    "session": {
+      "input_tokens": 36411,
+      "output_tokens": 395,
+      "reasoning_output_tokens": 137,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": null,
+      "estimated_usd_micros": 54825,
+      "usd_origin": "local_estimate",
+      "pricing": [
+        {
+          "origin": "models_dev_reference",
+          "estimate_only": false,
+          "accounting_unavailable": false
+        }
+      ],
+      "applied_pricing": [
+        {
+          "provider": "google",
+          "model": "gemini-4-hydrogen",
+          "metadata": {
+            "reference_source": {
+              "store": "disk_cache",
+              "url": "https://models.dev/api.json",
+              "captured_at": 1797608252
+            },
+            "rates": {
+              "input": 1500000,
+              "output": 7500000,
+              "cache_read": 75000,
+              "cache_write": null,
+              "cache_write_1h": null,
+              "context_overflow": []
+            },
+            "field_sources": {
+              "cache_read": "models_dev",
+              "context_overflow": "bundled",
+              "input": "models_dev",
+              "output": "models_dev"
+            },
+            "source_models": {
+              "models_dev": {
+                "provider": "google",
+                "model": "gemini-4-hydrogen"
+              },
+              "bundled": {
+                "provider": "google",
+                "model": "gemini-4-hydrogen"
+              }
+            },
+            "legacy_replacement": false,
+            "adjustments": [],
+            "accounting_unavailable": false,
+            "estimate_only": false
+          }
+        },
+        {
+          "provider": "google",
+          "model": "gemini-3.1-flash-lite",
+          "metadata": {
+            "reference_source": {
+              "store": "disk_cache",
+              "url": "https://models.dev/api.json",
+              "captured_at": 1797608252
+            },
+            "rates": {
+              "input": 250000,
+              "output": 1500000,
+              "cache_read": 25000,
+              "cache_write": null,
+              "cache_write_1h": null,
+              "context_overflow": []
+            },
+            "field_sources": {
+              "cache_read": "models_dev",
+              "context_overflow": "bundled",
+              "input": "models_dev",
+              "output": "models_dev"
+            },
+            "source_models": {
+              "models_dev": {
+                "provider": "google",
+                "model": "gemini-3.1-flash-lite"
+              },
+              "bundled": {
+                "provider": "google",
+                "model": "gemini-3.1-flash-lite"
+              }
+            },
+            "legacy_replacement": false,
+            "adjustments": [],
+            "accounting_unavailable": false,
+            "estimate_only": false
+          }
+        }
+      ],
+      "priced_provider_calls": 4,
+      "pricing_coverage_unknown": true,
+      "provider_request_attempts": 5,
+      "failed_provider_requests": 1,
+      "provider_tool_items_raw": 2,
+      "provider_tool_calls_effective": 2,
+      "provider_requests": [
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 1,
+          "logical_request_sequence": 1,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-4-hydrogen",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 10971,
+          "cached_input_tokens": 0,
+          "output_tokens": 69,
+          "reasoning_output_tokens": 27,
+          "estimated_input_tokens": 11449,
+          "gate_input_tokens": 8663,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 10918,
+          "actual_context_utilization_millionths": 10528,
+          "estimated_usd_micros": 16973,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served",
+          "provider_tool_items_raw": 1,
+          "provider_tool_calls_effective": 1
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 2,
+          "logical_request_sequence": 2,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "dispatch_evidence": "transport_dispatch",
+          "failure_phase": "headers",
+          "failure_kind": "transport",
+          "failure_retryability": "terminal",
+          "settlement": "retried",
+          "usage_authority": "unavailable",
+          "usage_unavailable_reason": "attempt_not_accepted",
+          "estimated_input_tokens": 11096,
+          "gate_input_tokens": 11217,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 10581,
+          "cost_unavailable_reason": "pricing_unavailable",
+          "service_tier": "standard",
+          "service_tier_source": "requested"
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 3,
+          "logical_request_sequence": 2,
+          "attempt": 2,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-4-hydrogen",
+          "retry_of_sequence": 2,
+          "retry_reason": "stream_reconnect",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 11413,
+          "cached_input_tokens": 0,
+          "output_tokens": 127,
+          "reasoning_output_tokens": 60,
+          "estimated_input_tokens": 11096,
+          "gate_input_tokens": 11217,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 10581,
+          "actual_context_utilization_millionths": 11005,
+          "estimated_usd_micros": 18071,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served",
+          "provider_tool_items_raw": 1,
+          "provider_tool_calls_effective": 1
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 4,
+          "logical_request_sequence": 3,
+          "attempt": 1,
+          "lane": "task",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-4-hydrogen",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-4-hydrogen",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 11831,
+          "cached_input_tokens": 0,
+          "output_tokens": 198,
+          "reasoning_output_tokens": 50,
+          "estimated_input_tokens": 11738,
+          "gate_input_tokens": 11744,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "models.dev",
+          "context_limit_confidence": "medium",
+          "requested_output_tokens": 0,
+          "estimated_context_utilization_millionths": 11194,
+          "actual_context_utilization_millionths": 11471,
+          "estimated_usd_micros": 19231,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served"
+        },
+        {
+          "process_scope_id": "5000a6d337669fd7a8ad0c618fcdf466",
+          "sequence": 5,
+          "logical_request_sequence": 4,
+          "attempt": 1,
+          "lane": "memory_extraction",
+          "requested_provider": "google",
+          "provider_profile": "google",
+          "requested_model": "gemini-3.1-flash-lite",
+          "wire_protocol": "google_generate_content",
+          "requested_service_tier": "standard",
+          "served_model": "gemini-3.1-flash-lite",
+          "dispatch_evidence": "transport_dispatch",
+          "response_accepted": true,
+          "settlement": "settled",
+          "usage_authority": "provider_reported",
+          "input_tokens": 2196,
+          "cached_input_tokens": 0,
+          "output_tokens": 1,
+          "estimated_input_tokens": 2114,
+          "raw_context_window_tokens": 1048576,
+          "effective_input_window_tokens": 984147,
+          "context_limit_source": "user override",
+          "context_limit_confidence": "exact",
+          "requested_output_tokens": 2048,
+          "estimated_context_utilization_millionths": 3969,
+          "actual_context_utilization_millionths": 2095,
+          "estimated_usd_micros": 550,
+          "usd_origin": "local_estimate",
+          "pricing": [
+            {
+              "origin": "models_dev_reference",
+              "estimate_only": false,
+              "accounting_unavailable": false
+            }
+          ],
+          "service_tier": "standard",
+          "service_tier_source": "served"
+        }
+      ],
+      "unpriced_provider_cost_exposure_usd_micros": 508639,
+      "unpriced_provider_cost_exposure_attempts": 1
+    }
+  },
+  "provider": "google",
+  "configured_model": "gemini-4-hydrogen",
+  "effective_model": "gemini-4-hydrogen",
+  "memory_extraction_route": {
+    "provider": "google",
+    "model": "gemini-3.1-flash-lite"
+  },
+  "model_steps": 3,
+  "sandbox_degraded": false,
+  "approval_bypass": false
+}

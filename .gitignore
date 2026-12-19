@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.local
+.omega/
+data/
+runs/
+*.sqlite
+*.sqlite-journal
+*.log
+.DS_Store
+dashboard/node_modules/
+dashboard/dist/

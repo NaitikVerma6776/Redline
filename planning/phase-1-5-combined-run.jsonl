@@ -1,0 +1,12 @@
+{"timestamp":"2026-12-18T17:17:46.947Z","event":"shift_start","mode":"interrupt"}
+{"timestamp":"2026-12-18T17:17:46.969Z","event":"checkpoint","phase":"after_superstep","superstep":0,"completed":["input"],"next":["discover"]}
+{"timestamp":"2026-12-18T17:17:48.132Z","event":"checkpoint","phase":"after_superstep","superstep":1,"completed":["input","discover"],"next":["fix"]}
+{"timestamp":"2026-12-18T17:17:48.276Z","event":"process_exit","reason":"killed","code":null,"signal":"SIGKILL"}
+{"timestamp":"2026-12-18T17:17:48.281Z","event":"recovered","completed":["input","discover"],"next":["fix"]}
+{"timestamp":"2026-12-18T17:17:48.316Z","event":"checkpoint","phase":"failed","superstep":2,"completed":["input","discover"],"next":[]}
+{"timestamp":"2026-12-18T17:17:48.331Z","event":"journal_indeterminate","next":["fix"],"action":"resume_with_new_journal_run_id"}
+{"timestamp":"2026-12-18T17:23:47.523Z","event":"checkpoint","phase":"after_superstep","superstep":2,"completed":["input","discover","fix"],"next":["test"]}
+{"timestamp":"2026-12-18T17:23:47.945Z","event":"checkpoint","phase":"after_superstep","superstep":3,"completed":["input","discover","fix","test"],"next":["summarize"]}
+{"timestamp":"2026-12-18T17:23:47.981Z","event":"checkpoint","phase":"after_superstep","superstep":4,"completed":["input","discover","fix","test","summarize"],"next":["final"]}
+{"timestamp":"2026-12-18T17:23:47.986Z","event":"checkpoint","phase":"after_superstep","superstep":5,"completed":["input","discover","fix","test","summarize","final"],"next":[]}
+{"timestamp":"2026-12-18T17:23:47.991Z","event":"checkpoint","phase":"finished","superstep":5,"completed":["input","discover","fix","test","summarize","final"],"next":[]}

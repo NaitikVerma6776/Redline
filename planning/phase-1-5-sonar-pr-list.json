@@ -1,0 +1,38 @@
+{
+    "pullRequests":  [
+                         {
+                             "key":  "1",
+                             "title":  "Fix javascript:S1764 identical comparison in max",
+                             "branch":  "redline/fix-s1764",
+                             "base":  "main",
+                             "status":  {
+                                            "qualityGateStatus":  "OK",
+                                            "bugs":  0,
+                                            "vulnerabilities":  0,
+                                            "codeSmells":  0
+                                        },
+                             "analysisDate":  "2026-12-18T17:24:28+0000",
+                             "url":  "https://github.com/NaitikVerma6776/redline-phase15-sonar/pull/1",
+                             "target":  "main",
+                             "commit":  {
+                                            "sha":  "278cb236f8b822762518fa92d349bbb1eaef7334",
+                                            "author":  {
+                                                           "name":  "Naitik Verma",
+                                                           "login":  "NaitikVerma6776-fik1c@github",
+                                                           "avatar":  "733426f12e3afa45e865b23e0588c686"
+                                                       },
+                                            "date":  "2026-12-18T17:24:10+0000",
+                                            "message":  "Fix Sonar javascript:S1764 identical comparison in max"
+                                        },
+                             "contributors":  [
+                                                  {
+                                                      "name":  "Naitik Verma",
+                                                      "login":  "NaitikVerma6776-fik1c@github",
+                                                      "avatar":  "733426f12e3afa45e865b23e0588c686"
+                                                  }
+                                              ],
+                             "pullRequestUuidV1":  "AaKKLv-774XdTG8PK6G0",
+                             "pullRequestId":  "224756fc-d71c-41c5-9cd8-ee58f1e9af75"
+                         }
+                     ]
+}

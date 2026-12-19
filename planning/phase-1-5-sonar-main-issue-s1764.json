@@ -1,0 +1,115 @@
+{
+    "total":  1,
+    "p":  1,
+    "ps":  50,
+    "paging":  {
+                   "pageIndex":  1,
+                   "pageSize":  50,
+                   "total":  1
+               },
+    "effortTotal":  2,
+    "debtTotal":  2,
+    "issues":  [
+                   {
+                       "key":  "AaKKJyhuL0VCe_UGVnpa",
+                       "rule":  "javascript:S1764",
+                       "severity":  "MAJOR",
+                       "component":  "NaitikVerma6776_redline-phase15-sonar:sample.js",
+                       "project":  "NaitikVerma6776_redline-phase15-sonar",
+                       "line":  2,
+                       "hash":  "b35c8c6b445314b19f946a046d7bc35f",
+                       "textRange":  {
+                                         "startLine":  2,
+                                         "endLine":  2,
+                                         "startOffset":  10,
+                                         "endOffset":  11
+                                     },
+                       "flows":  [
+                                     {
+                                         "locations":  [
+                                                           {
+                                                               "component":  "NaitikVerma6776_redline-phase15-sonar:sample.js",
+                                                               "textRange":  {
+                                                                                 "startLine":  2,
+                                                                                 "endLine":  2,
+                                                                                 "startOffset":  6,
+                                                                                 "endOffset":  7
+                                                                             }
+                                                           }
+                                                       ]
+                                     }
+                                 ],
+                       "status":  "OPEN",
+                       "message":  "Correct one of the identical sub-expressions on both sides of operator \"\u003e\"",
+                       "effort":  "2min",
+                       "debt":  "2min",
+                       "assignee":  "NaitikVerma6776-fik1c@github",
+                       "author":  "naitikverma5207@gmail.com",
+                       "tags":  [
+                                    "suspicious"
+                                ],
+                       "transitions":  [
+                                           "accept",
+                                           "defer",
+                                           "confirm",
+                                           "resolve",
+                                           "falsepositive",
+                                           "wontfix"
+                                       ],
+                       "creationDate":  "2026-12-18T17:15:16+0000",
+                       "updateDate":  "2026-12-18T17:15:37+0000",
+                       "type":  "BUG",
+                       "organization":  "naitikverma6776",
+                       "codeVariants":  [
+
+                                        ],
+                       "cleanCodeAttribute":  "LOGICAL",
+                       "cleanCodeAttributeCategory":  "INTENTIONAL",
+                       "impacts":  [
+                                       {
+                                           "softwareQuality":  "RELIABILITY",
+                                           "severity":  "MEDIUM"
+                                       }
+                                   ],
+                       "issueStatus":  "OPEN",
+                       "projectName":  "redline-phase15-sonar",
+                       "internalTags":  [
+
+                                        ],
+                       "lastChangeAnalysisUuid":  "1fae680d-437d-4fd8-b0a4-1cfac2b29d8c",
+                       "lastChangeSource":  "ANALYSIS",
+                       "deferralDeadline":  "2027-01-01",
+                       "producer":  "SCANNER"
+                   }
+               ],
+    "components":  [
+                       {
+                           "organization":  "naitikverma6776",
+                           "key":  "NaitikVerma6776_redline-phase15-sonar",
+                           "uuid":  "AaKJ3WB1ur1ckl_fuLtN",
+                           "enabled":  true,
+                           "qualifier":  "TRK",
+                           "name":  "redline-phase15-sonar",
+                           "longName":  "redline-phase15-sonar"
+                       },
+                       {
+                           "organization":  "naitikverma6776",
+                           "key":  "NaitikVerma6776_redline-phase15-sonar:sample.js",
+                           "uuid":  "AaKJ3cH0KUujwqSM7ErO",
+                           "enabled":  true,
+                           "qualifier":  "FIL",
+                           "name":  "sample.js",
+                           "longName":  "sample.js",
+                           "path":  "sample.js"
+                       }
+                   ],
+    "organizations":  [
+                          {
+                              "key":  "naitikverma6776",
+                              "name":  "Naitik Verma"
+                          }
+                      ],
+    "facets":  [
+
+               ]
+}

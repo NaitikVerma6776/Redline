@@ -1,0 +1,34 @@
+{
+  "retrievedAt": "2026-12-18T17:17:48.120Z",
+  "total": 2,
+  "target": {
+    "key": "AaKKJyhuL0VCe_UGVnpa",
+    "rule": "javascript:S1764",
+    "severity": "MAJOR",
+    "type": "BUG",
+    "component": "NaitikVerma6776_redline-phase15-sonar:sample.js",
+    "line": 2,
+    "message": "Correct one of the identical sub-expressions on both sides of operator \">\"",
+    "status": "OPEN"
+  },
+  "issues": [
+    {
+      "key": "AaKKJyhuL0VCe_UGVnpa",
+      "rule": "javascript:S1764",
+      "severity": "MAJOR",
+      "component": "NaitikVerma6776_redline-phase15-sonar:sample.js",
+      "line": 2,
+      "message": "Correct one of the identical sub-expressions on both sides of operator \">\"",
+      "status": "OPEN"
+    },
+    {
+      "key": "AaKKJbLP8B5cfEfWsPjf",
+      "rule": "javascript:S2187",
+      "severity": "BLOCKER",
+      "component": "NaitikVerma6776_redline-phase15-sonar:sample.test.js",
+      "line": null,
+      "message": "Add some tests to this file or delete it.",
+      "status": "OPEN"
+    }
+  ]
+}

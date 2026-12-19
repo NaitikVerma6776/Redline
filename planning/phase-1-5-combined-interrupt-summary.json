@@ -1,0 +1,22 @@
+{
+  "exit": {
+    "code": null,
+    "signal": "SIGKILL"
+  },
+  "completedBeforeResume": [
+    "input",
+    "discover"
+  ],
+  "nextBeforeResume": [
+    "fix"
+  ],
+  "discoverBefore": 1,
+  "fixBefore": 1,
+  "discoverAfter": 1,
+  "fixAfter": 2,
+  "fixDoneAfter": 1,
+  "testAfter": 1,
+  "sampleChanged": true,
+  "resumeStatus": "succeeded",
+  "resumeOutput": "Echo: Combined discovery, Tirion fix, and tests finished. Write the confirmation."
+}
