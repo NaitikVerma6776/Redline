@@ -13,7 +13,7 @@ import type { ProposalReport } from "../src/propose/types.js";
 import type { ScanReport } from "../src/scan/types.js";
 import { resumeShift, shiftPaths, startShift } from "../src/workflow/engine.js";
 import { acquireLock } from "../src/workflow/lock.js";
-import { withBoundedRetry } from "../src/workflow/retry.js";
+import { isTransientFailure, withBoundedRetry } from "../src/workflow/retry.js";
 import { createRunnerControl, runUnattendedShift } from "../src/workflow/runner.js";
 import {
   createWorkflowState,
@@ -38,6 +38,52 @@ function emptyScan(): ScanReport {
     scannerStatus: "success",
     eligibleForPhase2C: false,
     error: null,
+  };
+}
+
+function eligibleScan(): ScanReport {
+  return {
+    ...emptyScan(),
+    totalIssues: 1,
+    eligibleForPhase2C: true,
+    issues: [
+      {
+        key: "AaFixture1",
+        rule: "javascript:S1764",
+        severity: "MAJOR",
+        type: "BUG",
+        category: "BUG",
+        component: "NaitikVerma6776_nightshift:sample.js",
+        filePath: "sample.js",
+        line: 2,
+        message: "Correct one of the identical sub-expressions.",
+        status: "OPEN",
+        priority: 330,
+        manualReview: false,
+        reviewReason: null,
+        eligibleForPhase2C: true,
+      },
+    ],
+  };
+}
+
+const GOOGLE_503_REASON =
+  "Tirion exited 1. provider request failed: Google rejected request (UNAVAILABLE): This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.";
+
+function failedFix(reason: string): FixAttemptReport {
+  return {
+    started: true,
+    status: "failed",
+    reason,
+    issueKey: "AaFixture1",
+    branch: "redline/fix-AaFixture1",
+    worktreePath: null,
+    changedFiles: [],
+    testPassed: null,
+    toolCalls: 2,
+    defaultBranchShaBefore: "abc",
+    defaultBranchShaAfter: "abc",
+    evidenceDir: null,
   };
 }
 
@@ -380,6 +426,93 @@ test("unavailable SonarQube analysis is retried a bounded number of times and is
   assert.equal(state.status, "failed");
   assert.match(state.failure ?? "", /unavailable/);
   assert.equal(state.attempts.scan, 3);
+});
+
+test("Google 503 provider failures are transient and permanent provider failures are not", () => {
+  assert.equal(isTransientFailure(GOOGLE_503_REASON), true);
+  assert.equal(isTransientFailure("Tirion exited 1. HTTP 503"), true);
+  assert.equal(isTransientFailure("provider_retry server5xx"), true);
+  assert.equal(isTransientFailure("provider capacity exhausted"), true);
+  assert.equal(isTransientFailure("Tirion exited 1. permission denied"), false);
+  assert.equal(isTransientFailure("Tirion exited 1. Google rejected request (INVALID_ARGUMENT): API key not valid."), false);
+});
+
+test("a transient Tirion provider failure is retried a bounded number of times and preserves the sanitized reason", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-tirion-503-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  const previous = process.env.SONAR_TOKEN;
+  process.env.SONAR_TOKEN = "sonar-secret-value";
+  try {
+    await assert.rejects(
+      () =>
+        startShift(
+          { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
+          "shift-tirion-503",
+          {
+            async scan() {
+              return eligibleScan();
+            },
+            async fix() {
+              fixes += 1;
+              return failedFix(`${GOOGLE_503_REASON} token=sonar-secret-value`);
+            },
+            async propose() {
+              throw new Error("propose should not run after a failed fix");
+            },
+          },
+        ),
+      /UNAVAILABLE|high demand/,
+    );
+    assert.equal(fixes, 3);
+    const state = await readWorkflowState(shiftPaths(paths, "shift-tirion-503").state);
+    assert.equal(state.status, "failed");
+    assert.equal(state.attempts.fix, 3);
+    assert.match(state.failure ?? "", /Tirion exited 1/);
+    assert.match(state.failure ?? "", /UNAVAILABLE/);
+    assert.match(state.failure ?? "", /high demand/);
+    assert.equal((state.failure ?? "").includes("sonar-secret-value"), false);
+    assert.match(state.failure ?? "", /\[redacted\]/);
+    const log = await readFile(shiftPaths(paths, "shift-tirion-503").log, "utf8");
+    assert.match(log, /UNAVAILABLE/);
+    assert.equal(log.includes("sonar-secret-value"), false);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.SONAR_TOKEN;
+    } else {
+      process.env.SONAR_TOKEN = previous;
+    }
+  }
+});
+
+test("a permanent Tirion provider failure is not retried indefinitely", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-tirion-permanent-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  await assert.rejects(
+    () =>
+      startShift(
+        { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
+        "shift-tirion-permanent",
+        {
+          async scan() {
+            return eligibleScan();
+          },
+          async fix() {
+            fixes += 1;
+            return failedFix("Tirion exited 1. Google rejected request (INVALID_ARGUMENT): API key not valid.");
+          },
+          async propose() {
+            throw new Error("propose should not run after a failed fix");
+          },
+        },
+      ),
+    /INVALID_ARGUMENT|API key not valid/,
+  );
+  assert.equal(fixes, 1);
+  const state = await readWorkflowState(shiftPaths(paths, "shift-tirion-permanent").state);
+  assert.equal(state.status, "failed");
+  assert.match(state.failure ?? "", /API key not valid/);
 });
 
 test("a completed proposal is not created again after recovery", async () => {

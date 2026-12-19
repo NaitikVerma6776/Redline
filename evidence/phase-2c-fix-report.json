@@ -1,14 +1,14 @@
 {
-  "started": false,
-  "status": "no_eligible_issue",
-  "reason": "No autonomous fix was started.",
-  "issueKey": null,
-  "branch": null,
+  "started": true,
+  "status": "failed",
+  "reason": "Tirion exited 1.",
+  "issueKey": "AaKPPlAKJERz9ij5kT7O",
+  "branch": "redline/fix-AaKPPlAKJERz9ij5kT7O",
   "worktreePath": null,
   "changedFiles": [],
-  "testPassed": null,
-  "toolCalls": 0,
-  "defaultBranchShaBefore": "d66691b31d6856c5da0625b0035e85c4916a26a0",
-  "defaultBranchShaAfter": "d66691b31d6856c5da0625b0035e85c4916a26a0",
-  "evidenceDir": null
+  "testPassed": false,
+  "toolCalls": 2,
+  "defaultBranchShaBefore": "d2ce85213c2f9821c83971fcb24b916830af1b11",
+  "defaultBranchShaAfter": "d2ce85213c2f9821c83971fcb24b916830af1b11",
+  "evidenceDir": "C:\\Users\\HP\\nightshift\\evidence\\phase2c-AaKPPlAKJERz9ij5kT7O"
 }

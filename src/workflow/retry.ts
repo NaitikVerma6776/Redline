@@ -8,7 +8,7 @@ export interface RetryOptions {
 
 export function isTransientFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /timeout|timed out|429|502|503|504|ECONNRESET|ECONNREFUSED|ETIMEDOUT|unavailable|temporar|network/i.test(
+  return /timeout|timed out|429|502|503|504|ECONNRESET|ECONNREFUSED|ETIMEDOUT|unavailable|temporar|network|server5xx|capacity|high[\s-]?demand/i.test(
     message,
   );
 }

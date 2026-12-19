@@ -208,6 +208,8 @@ export async function runFixEngine(
 
   let created = false;
   let toolCalls = 0;
+  let testsStarted = false;
+  let testPassed: boolean | null = null;
   try {
     if (await exists(worktreePath)) {
       await removeIsolatedWorktree({
@@ -247,19 +249,23 @@ export async function runFixEngine(
       `${redactSecrets(JSON.stringify(tirion.evidence, null, 2))}\n`,
       "utf8",
     );
+    const tirionError = tirion.error ? redactSecrets(tirion.error) : null;
     await appendRunLog(logPath, {
       event: "tirion_finished",
       issueKey: issue.key,
       exitCode: tirion.exitCode,
       timedOut: tirion.timedOut,
       toolCalls: tirion.evidence.toolCalls,
+      error: tirionError,
     });
 
     if (tirion.timedOut) {
-      throw new Error("Tirion timed out.");
+      throw new Error(tirionError ? `Tirion timed out. ${tirionError}` : "Tirion timed out.");
     }
     if (tirion.exitCode !== 0) {
-      throw new Error(`Tirion exited ${tirion.exitCode}.`);
+      throw new Error(
+        tirionError ? `Tirion exited ${tirion.exitCode}. ${tirionError}` : `Tirion exited ${tirion.exitCode}.`,
+      );
     }
     assertGenuineFixEvidence(
       tirion.evidence,
@@ -279,6 +285,7 @@ export async function runFixEngine(
       throw new Error("The changed files do not include the issue file.");
     }
 
+    testsStarted = true;
     const relevant = await runRelevantRepositoryTests(worktreePath, issue.filePath);
     await writeFile(
       join(evidenceDir, "relevant-test-output.txt"),
@@ -286,14 +293,17 @@ export async function runFixEngine(
       "utf8",
     );
     if (!relevant.passed) {
+      testPassed = false;
       throw new Error("Repository tests failed after the proposed fix.");
     }
 
     const tests = await runRepositoryTests(worktreePath);
     await writeFile(join(evidenceDir, "test-output.txt"), `${tests.stdout}\n${tests.stderr}`, "utf8");
     if (!tests.passed) {
+      testPassed = false;
       throw new Error("Repository tests failed after the proposed fix.");
     }
+    testPassed = true;
 
     const defaultBranchShaAfter = await currentSha(options.repoPath);
     if (defaultBranchShaAfter !== defaultBranchShaBefore) {
@@ -308,7 +318,7 @@ export async function runFixEngine(
       branch,
       worktreePath,
       changedFiles: files,
-      testPassed: true,
+      testPassed,
       toolCalls: tirion.evidence.toolCalls,
       defaultBranchShaBefore,
       defaultBranchShaAfter,
@@ -334,13 +344,18 @@ export async function runFixEngine(
       branch,
       worktreePath: null,
       changedFiles: [],
-      testPassed: false,
+      testPassed: testsStarted ? testPassed : null,
       toolCalls,
       defaultBranchShaBefore,
       defaultBranchShaAfter: await currentSha(options.repoPath),
       evidenceDir,
     };
-    await appendRunLog(logPath, { event: "fix_failed", issueKey: issue.key, reason: report.reason });
+    await appendRunLog(logPath, {
+      event: "fix_failed",
+      issueKey: issue.key,
+      reason: report.reason,
+      testPassed: report.testPassed,
+    });
     await writeReport(paths, report);
     return report;
   }

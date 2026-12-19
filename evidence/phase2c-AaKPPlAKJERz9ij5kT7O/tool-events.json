@@ -1,0 +1,42 @@
+{
+  "toolCalls": 2,
+  "readCalls": 0,
+  "editCalls": 0,
+  "events": [
+    {
+      "type": "tool_call_started",
+      "name": "symbol_overview",
+      "status": null,
+      "callId": "planner_symbol_overview",
+      "paths": [],
+      "resultSummary": null
+    },
+    {
+      "type": "tool_call_started",
+      "name": "glob",
+      "status": null,
+      "callId": "planner_test_glob",
+      "paths": [],
+      "resultSummary": null
+    },
+    {
+      "type": "tool_call_completed",
+      "name": "glob",
+      "status": "Success",
+      "callId": "planner_test_glob",
+      "paths": [
+        "."
+      ],
+      "resultSummary": "{\"paths\":[\"evidence/phase-2c-fixture-demo/relevant-test-output.txt\",\"evidence/phase-2c-fixture-demo/test-output.txt\",\"planning/phase-1-5-combined-test-output.txt\",\"src/adapters/tests.ts\",\"tests/phase2a.test.ts\",\"tests/phase2b.test.ts\",\"tests/phase2c.test.ts\",\"tests/phase2d.test.ts\",\"tests/phase2e.test.ts\",\"tests/phase2f.test.ts\",\"tests/recovery.test.ts\",\"vitest.config.ts\"],\"metadata\":{\"pattern\":\"**/*{test,Test,spec,Spec}*\",\"path\":\".\",\"include_ignored\":false,\"diff_only\":false,\"offset\":0,\"skipped_…"
+    },
+    {
+      "type": "tool_call_completed",
+      "name": "symbol_overview",
+      "status": "Success",
+      "callId": "planner_symbol_overview",
+      "paths": [],
+      "resultSummary": "{\"fallback\":{\"reason\":\"optional_lookup_left_out\",\"gap\":\"watcher_unhealthy\",\"detail\":\"this lookup is optional and answers only while the code index is open, idle and current; it left its answer out rather than wait for the index or start work on it\"}}"
+    }
+  ],
+  "investigatedBeforeEdit": false
+}

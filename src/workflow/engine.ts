@@ -246,9 +246,17 @@ export function buildShiftWorkflow(runtime: ShiftRuntime, workflowId: string, jo
       }, {
         ...stageRetry(runtime),
         onAttempt: async (attempt, error) => {
+          const reason = redactSecrets(error instanceof Error ? error.message : String(error));
           state = await persist(runtime, state, {
             attempts: { ...state.attempts, fix: attempt },
-            failure: redactSecrets(error instanceof Error ? error.message : String(error)),
+            failure: reason,
+          });
+          await appendRunLog(files.log, {
+            event: "stage_retry",
+            stage: "fix",
+            workflowId,
+            attempt,
+            reason,
           });
         },
       });
@@ -268,6 +276,8 @@ export function buildShiftWorkflow(runtime: ShiftRuntime, workflowId: string, jo
         workflowId,
         status: fix.status,
         issueKey: fix.issueKey,
+        reason: fix.status === "succeeded" ? null : redactSecrets(fix.reason),
+        testPassed: fix.testPassed,
       });
       if (fix.status === "failed" || fix.status === "rejected") {
         throw new Error(fix.reason);

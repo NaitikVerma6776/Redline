@@ -23,6 +23,29 @@ export interface TirionFixResult {
   readonly evidence: TirionExecutionEvidence;
   readonly stdoutPath: string;
   readonly resultPath: string;
+  readonly error: string | null;
+}
+
+export function extractTirionError(resultText: string | null, stderr: string): string | null {
+  if (resultText) {
+    try {
+      const result = JSON.parse(resultText) as { error?: unknown };
+      if (typeof result.error === "string" && result.error.trim()) {
+        return redactSecrets(result.error.trim());
+      }
+    } catch {
+      // Fall through to stderr when the result file is missing or malformed.
+    }
+  }
+  const errorLine = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^error:\s+/i.test(line));
+  if (errorLine) {
+    return redactSecrets(errorLine.replace(/^error:\s+/i, "").trim());
+  }
+  const trimmed = stderr.trim();
+  return trimmed ? redactSecrets(trimmed.slice(0, 2000)) : null;
 }
 
 export type TirionFixRunner = (request: TirionFixRequest) => Promise<TirionFixResult>;
@@ -93,10 +116,13 @@ export const runRealTirionFix: TirionFixRunner = async (request) => {
 
   let resultToolCalls = 0;
   let finalText = "";
+  let resultText: string | null = null;
   try {
-    const result = JSON.parse(await readFile(resultPath, "utf8")) as {
+    resultText = await readFile(resultPath, "utf8");
+    const result = JSON.parse(resultText) as {
       tools?: { calls?: number };
       final_text?: string;
+      error?: string;
     };
     resultToolCalls = result.tools?.calls ?? 0;
     finalText = result.final_text ?? "";
@@ -116,5 +142,6 @@ export const runRealTirionFix: TirionFixRunner = async (request) => {
     evidence,
     stdoutPath,
     resultPath,
+    error: extractTirionError(resultText, redactSecrets(stderrText)),
   };
 };

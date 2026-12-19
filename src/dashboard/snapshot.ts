@@ -179,7 +179,7 @@ function testResultLabel(value: boolean | null | undefined): string {
   if (value === false) {
     return "failed";
   }
-  return "unavailable";
+  return "Not run";
 }
 
 function shaProtection(before: string | null | undefined, after: string | null | undefined): string {

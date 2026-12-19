@@ -1,14 +1,35 @@
 {
   "repository": "NaitikVerma6776/nightshift",
   "projectKey": "NaitikVerma6776_nightshift",
-  "analysisId": "6f86b33c-894b-4702-8539-33f785a938ac",
-  "scannedAt": "2026-12-19T07:38:47.714Z",
-  "totalIssues": 0,
-  "countsByType": {},
-  "countsBySeverity": {},
-  "issues": [],
+  "analysisId": "b770dc90-98f8-4002-9f53-8770eb52d2f1",
+  "scannedAt": "2026-12-19T17:18:51.347Z",
+  "totalIssues": 1,
+  "countsByType": {
+    "BUG": 1
+  },
+  "countsBySeverity": {
+    "MAJOR": 1
+  },
+  "issues": [
+    {
+      "key": "AaKPPlAKJERz9ij5kT7O",
+      "rule": "javascript:S9383",
+      "severity": "MAJOR",
+      "type": "BUG",
+      "category": "BUG",
+      "component": "NaitikVerma6776_nightshift:dashboard/app.js",
+      "filePath": "dashboard/app.js",
+      "line": 171,
+      "message": "Promises must be awaited, end with a call to .catch, end with a call to .then with a rejection handler or be explicitly marked as ignored with the `void` operator.",
+      "status": "OPEN",
+      "priority": 330,
+      "manualReview": false,
+      "reviewReason": null,
+      "eligibleForPhase2C": true
+    }
+  ],
   "manualReview": [],
   "scannerStatus": "success",
-  "eligibleForPhase2C": false,
+  "eligibleForPhase2C": true,
   "error": null
 }

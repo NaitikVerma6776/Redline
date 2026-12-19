@@ -7,8 +7,9 @@ import { currentSha } from "../src/adapters/git.js";
 import { runCommand } from "../src/adapters/process.js";
 import { loadConfig } from "../src/config.js";
 import { assertIssueEligible, runFixEngine } from "../src/fix/engine.js";
-import type { TirionFixRunner } from "../src/fix/tirion-runner.js";
+import { extractTirionError, type TirionFixRunner } from "../src/fix/tirion-runner.js";
 import { parseTirionJsonl, summarizeToolEvidence } from "../src/fix/tools.js";
+import { isTransientFailure } from "../src/workflow/retry.js";
 import { redlinePaths } from "../src/paths.js";
 import { dedupeByKey, parseAndTriageIssue, sortByPriority } from "../src/scan/parse.js";
 import type { ScanReport, ScannedIssue } from "../src/scan/types.js";
@@ -144,15 +145,21 @@ function toolJsonl(includeEdit: boolean): string {
   return events.map((event) => JSON.stringify(event)).join("\n");
 }
 
+const GOOGLE_503_ERROR =
+  "provider request failed: Google rejected request (UNAVAILABLE): This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.; gave up after 2 reconnect attempts over 187s; try again";
+
 function runner(options: {
   readonly edit?: boolean;
   readonly fix?: boolean;
   readonly timedOut?: boolean;
   readonly claimOnly?: boolean;
+  readonly exitCode?: number;
+  readonly error?: string | null;
 }): TirionFixRunner {
   return async (request) => {
-    const events = options.claimOnly ? [] : parseTirionJsonl(toolJsonl(options.edit !== false));
-    if (!options.claimOnly && options.edit !== false) {
+    const failed = options.exitCode !== undefined && options.exitCode !== 0;
+    const events = options.claimOnly || failed ? [] : parseTirionJsonl(toolJsonl(options.edit !== false));
+    if (!options.claimOnly && !failed && options.edit !== false) {
       const next = options.fix === false
         ? "export function max(a, b) {\n  return 0;\n}\n"
         : "export function max(a, b) {\n  if (a > b) {\n    return a;\n  }\n  return b;\n}\n";
@@ -160,13 +167,14 @@ function runner(options: {
     }
     const evidence = summarizeToolEvidence(events);
     return {
-      exitCode: options.timedOut ? 1 : 0,
+      exitCode: options.timedOut ? 1 : (options.exitCode ?? 0),
       timedOut: options.timedOut === true,
-      resultToolCalls: options.claimOnly ? 0 : evidence.toolCalls,
-      finalText: "I fixed the file.",
+      resultToolCalls: options.claimOnly || failed ? 0 : evidence.toolCalls,
+      finalText: failed ? "" : "I fixed the file.",
       evidence,
       stdoutPath: join(request.evidenceDir, "tirion-stdout.jsonl"),
       resultPath: join(request.evidenceDir, "tirion-result.json"),
+      error: options.error ?? null,
     };
   };
 }
@@ -236,12 +244,14 @@ test("a textual claim without tool calls is rejected", async () => {
   const { report } = await runOnFixture(scan([sonarIssue()]), runner({ claimOnly: true }));
   assert.equal(report.status, "failed");
   assert.match(report.reason, /no genuine tool calls/);
+  assert.equal(report.testPassed, null);
 });
 
 test("failed tests reject the proposed fix and clean up the worktree", async () => {
   const { report, repo } = await runOnFixture(scan([sonarIssue()]), runner({ edit: true, fix: false }));
   assert.equal(report.status, "failed");
   assert.match(report.reason, /tests failed/);
+  assert.equal(report.testPassed, false);
   const worktrees = await runCommand("git", ["-C", repo, "worktree", "list"]);
   assert.equal(worktrees.stdout.includes("redline-fix-AaFixture1"), false);
 });
@@ -250,7 +260,57 @@ test("Tirion timeout fails the fix and preserves the default branch", async () =
   const { report, repo, before } = await runOnFixture(scan([sonarIssue()]), runner({ timedOut: true }));
   assert.equal(report.status, "failed");
   assert.match(report.reason, /timed out/);
+  assert.equal(report.testPassed, null);
   assert.equal(await currentSha(repo), before);
+});
+
+test("Tirion exit 1 preserves a sanitized Google 503 provider error and leaves tests not run", async () => {
+  const previous = process.env.SONAR_TOKEN;
+  process.env.SONAR_TOKEN = "sonar-secret-value";
+  try {
+    const { report, paths, repo, before } = await runOnFixture(
+      scan([sonarIssue()]),
+      runner({
+        exitCode: 1,
+        error: `${GOOGLE_503_ERROR} token=sonar-secret-value AIzaSyDummyKeyValue1234567890`,
+      }),
+    );
+    assert.equal(report.status, "failed");
+    assert.match(report.reason, /Tirion exited 1/);
+    assert.match(report.reason, /UNAVAILABLE/);
+    assert.match(report.reason, /high demand/);
+    assert.equal(report.reason.includes("sonar-secret-value"), false);
+    assert.equal(report.reason.includes("AIzaSyDummyKeyValue1234567890"), false);
+    assert.match(report.reason, /\[redacted\]/);
+    assert.equal(report.testPassed, null);
+    assert.equal(await currentSha(repo), before);
+    const { readdir } = await import("node:fs/promises");
+    const logs = await readdir(paths.runs);
+    const log = await readFile(join(paths.runs, logs.find((name) => name.startsWith("phase2c-")) ?? ""), "utf8");
+    assert.match(log, /UNAVAILABLE/);
+    assert.equal(log.includes("sonar-secret-value"), false);
+    assert.equal(await exists(join(report.evidenceDir ?? "", "relevant-test-output.txt")), false);
+    assert.equal(isTransientFailure(report.reason), true);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.SONAR_TOKEN;
+    } else {
+      process.env.SONAR_TOKEN = previous;
+    }
+  }
+});
+
+test("Tirion result and stderr errors are extracted without credentials", () => {
+  const fromResult = extractTirionError(
+    JSON.stringify({ error: `${GOOGLE_503_ERROR} AIzaSyDummyKeyValue1234567890` }),
+    "error: fallback",
+  );
+  assert.match(fromResult ?? "", /UNAVAILABLE/);
+  assert.equal((fromResult ?? "").includes("AIzaSyDummyKeyValue1234567890"), false);
+  const fromStderr = extractTirionError(null, `tirion: session sess_example\nerror: ${GOOGLE_503_ERROR}\n`);
+  assert.equal(fromStderr, GOOGLE_503_ERROR);
+  assert.equal(isTransientFailure("Tirion exited 1. permission denied"), false);
+  assert.equal(isTransientFailure("Tirion exited 1. HTTP 503 server5xx capacity"), true);
 });
 
 test("execution log records the fix attempt", async () => {
