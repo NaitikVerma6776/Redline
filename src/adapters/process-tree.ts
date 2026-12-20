@@ -132,7 +132,55 @@ function sameProcess(left: TrackedProcess, right: ListedProcess): boolean {
   return left.pid === right.pid && left.startedAt === right.startedAt;
 }
 
-async function attachWindowsJob(pid: number): Promise<{ close: () => Promise<void> } | null> {
+interface HelperProcess {
+  readonly stdin: ChildProcess["stdin"];
+  kill(): boolean;
+  once(event: "close", listener: () => void): unknown;
+}
+
+const JOB_HELPER_CLEANUP_FAILURE = "Windows Job Object helper process did not exit after cleanup was requested.";
+
+export function closeHelperProcess(
+  helper: HelperProcess,
+  options: { readonly gracefulTimeoutMs?: number; readonly terminationTimeoutMs?: number } = {},
+): Promise<boolean> {
+  const gracefulTimeoutMs = options.gracefulTimeoutMs ?? 5_000;
+  const terminationTimeoutMs = options.terminationTimeoutMs ?? 5_000;
+  return new Promise((resolve) => {
+    let settled = false;
+    let gracefulTimer: NodeJS.Timeout;
+    let terminationTimer: NodeJS.Timeout | undefined;
+    const finish = (terminated: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(gracefulTimer);
+      if (terminationTimer) {
+        clearTimeout(terminationTimer);
+      }
+      resolve(terminated);
+    };
+
+    helper.once("close", () => finish(true));
+    gracefulTimer = setTimeout(() => {
+      try {
+        helper.kill();
+      } catch {
+        finish(false);
+        return;
+      }
+      terminationTimer = setTimeout(() => finish(false), terminationTimeoutMs);
+    }, gracefulTimeoutMs);
+    try {
+      helper.stdin?.end();
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function attachWindowsJob(pid: number): Promise<{ close: () => Promise<boolean> } | null> {
   if (process.platform !== "win32") {
     return null;
   }
@@ -205,6 +253,7 @@ if (-not [RedlineJob]::AssignProcessToJobObject($job, $handle)) { throw 'AssignP
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  let helperClosed = false;
   const ready = await new Promise<boolean>((resolve) => {
     let settled = false;
     const finish = (value: boolean) => {
@@ -225,35 +274,30 @@ if (-not [RedlineJob]::AssignProcessToJobObject($job, $handle)) { throw 'AssignP
       finish(false);
     });
     helper.on("close", () => {
+      helperClosed = true;
       clearTimeout(timer);
       finish(false);
     });
   });
+  const closeHelper = (
+    options: { readonly gracefulTimeoutMs?: number; readonly terminationTimeoutMs?: number } = {},
+  ): Promise<boolean> =>
+    helperClosed ? Promise.resolve(true) : closeHelperProcess(helper, options);
   if (!ready) {
-    helper.kill();
-    return null;
+    if (await closeHelper({ gracefulTimeoutMs: 0 })) {
+      return null;
+    }
+    return { close: () => closeHelper({ gracefulTimeoutMs: 0 }) };
   }
-  return {
-    close: () =>
-      new Promise((resolve) => {
-        helper.stdin?.end();
-        const timer = setTimeout(() => {
-          helper.kill();
-          resolve();
-        }, 5_000);
-        helper.on("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      }),
-  };
+  return { close: () => closeHelper() };
 }
 
 export class ProcessTreeTracker {
   readonly rootPid: number;
   private readonly tracked = new Map<string, TrackedProcess>();
   private timer: NodeJS.Timeout | null = null;
-  private job: { close: () => Promise<void> } | null = null;
+  private job: { close: () => Promise<boolean> } | null = null;
+  private jobCleanupError: string | null = null;
   private jobAttach: Promise<void> = Promise.resolve();
   private snapshotError: string | null = null;
   private snapshotInFlight: Promise<void> | null = null;
@@ -281,7 +325,9 @@ export class ProcessTreeTracker {
     this.jobAttach = attachWindowsJob(this.rootPid)
       .then(async (job) => {
         if (this.stopped) {
-          await job?.close();
+          if (job && !(await job.close())) {
+            this.jobCleanupError = JOB_HELPER_CLEANUP_FAILURE;
+          }
           return;
         }
         this.job = job;
@@ -315,7 +361,9 @@ export class ProcessTreeTracker {
     }
     await this.jobAttach.catch(() => undefined);
     if (this.job) {
-      await this.job.close();
+      if (!(await this.job.close())) {
+        this.jobCleanupError = JOB_HELPER_CLEANUP_FAILURE;
+      }
       this.job = null;
     }
     const targets = this.trackedProcesses();
@@ -336,11 +384,12 @@ export class ProcessTreeTracker {
       const remaining = await this.remainingMatches();
       if (remaining.length === 0) {
         trackers.delete(this.rootPid);
+        const reason = cleanupReason(this.snapshotError, this.jobCleanupError);
         return {
-          verified: this.snapshotError === null,
+          verified: reason === null,
           remaining: [],
           tracked: targets,
-          reason: this.snapshotError,
+          reason,
         };
       }
       for (const item of remaining) {
@@ -355,9 +404,8 @@ export class ProcessTreeTracker {
       remaining,
       tracked: targets,
       reason:
-        remaining.length > 0
-          ? "Tirion descendant processes were still running after cleanup."
-          : this.snapshotError ?? "Process cleanup could not be verified.",
+        cleanupReason(this.snapshotError, this.jobCleanupError, remaining.length > 0) ??
+        "Process cleanup could not be verified.",
     };
   }
 
@@ -418,6 +466,19 @@ export class ProcessTreeTracker {
       return sameProcess(item, current) || item.startedAt.startsWith("alive-");
     });
   }
+}
+
+function cleanupReason(
+  snapshotError: string | null,
+  jobCleanupError: string | null,
+  descendantsRemain = false,
+): string | null {
+  const reasons = [
+    descendantsRemain ? "Tirion descendant processes were still running after cleanup." : null,
+    snapshotError,
+    jobCleanupError,
+  ].filter((reason): reason is string => reason !== null);
+  return reasons.length > 0 ? reasons.join(" ") : null;
 }
 
 export async function beginProcessTracking(rootPid: number): Promise<ProcessTreeTracker> {
