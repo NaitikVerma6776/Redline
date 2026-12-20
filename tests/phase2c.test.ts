@@ -118,7 +118,7 @@ async function createFixtureRepo(): Promise<string> {
     "utf8",
   );
   await runCommand("git", ["-C", repo, "add", "."]);
-  const commit = await runCommand("git", ["-C", repo, "commit", "-m", "fixture"]);
+  const commit = await runCommand("git", ["-C", repo, "-c", "commit.gpgsign=false", "commit", "-m", "fixture"]);
   assert.equal(commit.exitCode, 0, commit.stderr);
   return repo;
 }
