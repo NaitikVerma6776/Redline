@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { runCommand, stopProcessTree } from "./process.js";
+import { runCommand, stopProcessTree, windowsSystemExecutable } from "./process.js";
 
 export interface TrackedProcess {
   readonly pid: number;
@@ -39,7 +39,7 @@ export function processIsAlive(pid: number): boolean {
 async function listProcessesUncached(): Promise<ListedProcess[]> {
   if (process.platform === "win32") {
     const result = await runCommand(
-      "powershell.exe",
+      windowsSystemExecutable("powershell.exe"),
       [
         "-NoProfile",
         "-NonInteractive",
@@ -75,13 +75,57 @@ async function listProcessesUncached(): Promise<ListedProcess[]> {
   if (result.exitCode !== 0) {
     throw new Error(result.stderr.trim() || "Unable to list processes.");
   }
-  return result.stdout.split(/\r?\n/).flatMap((line) => {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
-    if (!match) {
-      return [];
+  return parseUnixProcessList(result.stdout);
+}
+
+export function parseUnixProcessList(output: string): ListedProcess[] {
+  const processes: ListedProcess[] = [];
+  for (const rawLine of output.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    let index = 0;
+    const readField = (): string => {
+      while (index < line.length && isProcessWhitespace(line.charCodeAt(index))) {
+        index += 1;
+      }
+      const start = index;
+      while (index < line.length && !isProcessWhitespace(line.charCodeAt(index))) {
+        index += 1;
+      }
+      return line.slice(start, index);
+    };
+
+    const pidText = readField();
+    const parentPidText = readField();
+    const startedAt = line.slice(index).trim();
+    if (!isDecimalInteger(pidText) || !isDecimalInteger(parentPidText) || !startedAt) {
+      continue;
     }
-    return [{ pid: Number(match[1]), parentPid: Number(match[2]), startedAt: match[3] ?? "" }];
-  });
+
+    const pid = Number(pidText);
+    const parentPid = Number(parentPidText);
+    if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(parentPid)) {
+      continue;
+    }
+    processes.push({ pid, parentPid, startedAt });
+  }
+  return processes;
+}
+
+function isProcessWhitespace(code: number): boolean {
+  return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+}
+
+function isDecimalInteger(value: string): boolean {
+  if (!value) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x30 || code > 0x39) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function listProcesses(): Promise<ListedProcess[]> {
@@ -201,10 +245,14 @@ if (-not [RedlineJob]::AssignProcessToJobObject($job, $handle)) { throw 'AssignP
 [void][RedlineJob]::CloseHandle($handle)
 [void][RedlineJob]::CloseHandle($job)
 `;
-  const helper = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const helper = spawn(
+    windowsSystemExecutable("powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
   const ready = await new Promise<boolean>((resolve) => {
     let settled = false;
     const finish = (value: boolean) => {

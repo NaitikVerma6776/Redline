@@ -168,4 +168,6 @@ async function start() {
   }, refreshMs);
 }
 
-start();
+void start().catch((error) => {
+  refreshLabel.textContent = error instanceof Error ? error.message : String(error);
+});

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runCommand } from "./adapters/process.js";
+import { runCommand, windowsSystemExecutable } from "./adapters/process.js";
 
 export type RedlineMode = "live" | "mock";
 
@@ -111,7 +111,7 @@ export async function loadWindowsUserSecrets(): Promise<void> {
       continue;
     }
     const result = await runCommand(
-      "powershell",
+      windowsSystemExecutable("powershell.exe"),
       ["-NoProfile", "-Command", `[Environment]::GetEnvironmentVariable('${name}','User')`],
       { timeoutMs: 10_000 },
     );

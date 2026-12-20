@@ -1,4 +1,6 @@
+import { realpathSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { dirname, isAbsolute, join } from "node:path";
 
 export interface CommandResult {
   readonly exitCode: number;
@@ -7,18 +9,42 @@ export interface CommandResult {
   readonly timedOut: boolean;
 }
 
+export function windowsSystemExecutable(name: "powershell.exe" | "taskkill.exe"): string {
+  if (process.platform !== "win32") {
+    throw new Error("Windows system executables are only available on Windows.");
+  }
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !isAbsolute(systemRoot)) {
+    throw new Error("Unable to determine the trusted Windows system directory.");
+  }
+
+  const systemDirectory = realpathSync.native(join(systemRoot, "System32"));
+  const systemExecutablePath =
+    name === "powershell.exe" ? join(systemDirectory, "WindowsPowerShell", "v1.0", name) : join(systemDirectory, name);
+  const expectedExecutableDirectory = realpathSync.native(dirname(systemExecutablePath));
+  const executablePath = realpathSync.native(systemExecutablePath);
+  if (
+    dirname(executablePath).toLowerCase() !== expectedExecutableDirectory.toLowerCase() ||
+    !statSync(executablePath).isFile()
+  ) {
+    throw new Error(`Unable to resolve ${name} from the Windows system directory.`);
+  }
+  return executablePath;
+}
+
 export function stopProcessTree(pid: number | undefined): Promise<void> {
   if (!pid) {
     return Promise.resolve();
   }
   if (process.platform === "win32") {
-    return new Promise((resolve) => {
-      const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
+    return new Promise((resolve, reject) => {
+      const taskkill = windowsSystemExecutable("taskkill.exe");
+      const killer = spawn(taskkill, ["/pid", String(pid), "/t", "/f"], {
         windowsHide: true,
         stdio: "ignore",
       });
       killer.on("close", () => resolve());
-      killer.on("error", () => resolve());
+      killer.on("error", reject);
     });
   }
   try {
@@ -75,7 +101,7 @@ export function runCommand(
           stderr: Buffer.concat(stderr).toString("utf8"),
           timedOut,
         });
-      });
+      }, reject);
     });
   });
 }

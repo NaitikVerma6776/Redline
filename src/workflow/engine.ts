@@ -156,6 +156,25 @@ function workflowSucceeded(state: WorkflowState, runStatus: string): boolean {
   return true;
 }
 
+async function persistWorkflowOutcome(
+  runtime: ShiftRuntime,
+  statePath: string,
+  runStatus: string,
+  failureMessage: string,
+): Promise<{ state: WorkflowState; succeeded: boolean }> {
+  const state = await readWorkflowState(statePath);
+  const succeeded = workflowSucceeded(state, runStatus);
+  const persisted = await persist(runtime, state, {
+    stage: succeeded ? "finished" : state.stage,
+    status: succeeded ? "succeeded" : "failed",
+    completedStages: succeeded
+      ? [...new Set([...state.completedStages, "report" as WorkflowStage, "finished" as WorkflowStage])]
+      : state.completedStages,
+    failure: succeeded ? null : state.failure ?? failureMessage,
+  });
+  return { state: persisted, succeeded };
+}
+
 export function buildShiftWorkflow(runtime: ShiftRuntime, workflowId: string, journalSafeOps: ShiftOperations) {
   const files = shiftPaths(runtime.paths, workflowId);
   let statePromise = readWorkflowState(files.state).catch(() =>
@@ -417,16 +436,12 @@ export async function startShift(runtime: ShiftRuntime, workflowId: string, oper
   await appendRunLog(files.log, { event: "shift_start", workflowId, mode: runtime.config.mode });
   try {
     const run = await runner.run(workflow, { input: { workflowId } });
-    const state = await readWorkflowState(files.state);
-    const succeeded = workflowSucceeded(state, run.status);
-    await persist(runtime, state, {
-      stage: succeeded ? "finished" : state.stage,
-      status: succeeded ? "succeeded" : "failed",
-      completedStages: succeeded
-        ? [...new Set([...state.completedStages, "report" as WorkflowStage, "finished" as WorkflowStage])]
-        : state.completedStages,
-      failure: succeeded ? null : state.failure ?? "The workflow did not complete successfully.",
-    });
+    const { state, succeeded } = await persistWorkflowOutcome(
+      runtime,
+      files.state,
+      run.status,
+      "The workflow did not complete successfully.",
+    );
     if (state.issueKey) {
       await releaseLock(runtime.paths.locks, `issue-${state.issueKey}`);
     }
@@ -488,16 +503,12 @@ export async function resumeShift(
       const retry = createShiftRunner(runtime, workflowId, ops, `${workflowId}-retry`);
       run = await retry.runner.resume(retry.workflow, { input: { workflowId } }, { checkpoint });
     }
-    const state = await readWorkflowState(files.state);
-    const succeeded = workflowSucceeded(state, run.status);
-    await persist(runtime, state, {
-      stage: succeeded ? "finished" : state.stage,
-      status: succeeded ? "succeeded" : "failed",
-      completedStages: succeeded
-        ? [...new Set([...state.completedStages, "report" as WorkflowStage, "finished" as WorkflowStage])]
-        : state.completedStages,
-      failure: succeeded ? null : state.failure ?? "Recovery did not complete the workflow.",
-    });
+    const { state, succeeded } = await persistWorkflowOutcome(
+      runtime,
+      files.state,
+      run.status,
+      "Recovery did not complete the workflow.",
+    );
     if (state.issueKey) {
       await releaseLock(runtime.paths.locks, `issue-${state.issueKey}`);
     }
