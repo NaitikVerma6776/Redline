@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createIsolatedWorktree, currentSha } from "../src/adapters/git.js";
 import { runCommand } from "../src/adapters/process.js";
-import { beginProcessTracking } from "../src/adapters/process-tree.js";
+import { spawnOwnedProcess } from "../src/adapters/owned-process.js";
+import { beginProcessTracking, cleanupOwnedProcesses } from "../src/adapters/process-tree.js";
 import { loadBoundEvidence } from "../src/fix/evidence-identity.js";
 import { worktreeLocation } from "../src/fix/worktree-owner.js";
 import {
@@ -764,6 +765,120 @@ test("evidence with a mismatched worktree or attempt ID is rejected", async () =
 
   await writeFile(join(dir, "identity.json"), `${JSON.stringify({ ...expected, attemptId: "attempt-2" }, null, 2)}\n`);
   await assert.rejects(() => loadBoundEvidence(dir, expected), /different attempt/);
+});
+
+test("windows job spawn kills a detached child after its parent exits before tracking", async () => {
+  if (process.platform !== "win32") {
+    return;
+  }
+  const diagnosticDir = await mkdtemp(join(tmpdir(), "redline-job-orphan-"));
+  const pidFile = join(diagnosticDir, "child.pid");
+  const parentScript = [
+    "import { spawn } from 'node:child_process';",
+    "import { writeFileSync } from 'node:fs';",
+    "try {",
+    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+    "child.unref();",
+    `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+    "} catch (error) {",
+    "console.error(error.stack ?? error.message);",
+    "process.exit(1);",
+    "}",
+    "process.exit(0);",
+  ].join("");
+  let owned: Awaited<ReturnType<typeof spawnOwnedProcess>> | null = null;
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  let launchError: string | null = null;
+  let childPidText: string | null = null;
+  let parentExitCode: number | null = null;
+  let closeError: string | null = null;
+  try {
+    owned = await spawnOwnedProcess(process.execPath, ["--input-type=module", "-e", parentScript]);
+    owned.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+    owned.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+
+    const childDeadline = Date.now() + 8_000;
+    while (!childPidText && Date.now() < childDeadline) {
+      try {
+        childPidText = (await readFile(pidFile, "utf8")).trim();
+      } catch (error) {
+        if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  } catch (error) {
+    launchError = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (owned) {
+      try {
+        await owned.close();
+      } catch (error) {
+        closeError = error instanceof Error ? error.message : String(error);
+      }
+      try {
+        parentExitCode = await owned.exit;
+      } catch (error) {
+        closeError ??= error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+
+  const diagnostics = [
+    `parentPid=${owned?.pid ?? "not-started"}`,
+    `parentExitCode=${parentExitCode ?? "unknown"}`,
+    `childPid=${childPidText ?? "not-written"}`,
+    `launchError=${launchError ?? "<none>"}`,
+    `closeError=${closeError ?? "<none>"}`,
+    `stdout=${Buffer.concat(stdout).toString("utf8").trim() || "<empty>"}`,
+    `stderr=${Buffer.concat(stderr).toString("utf8").trim() || "<empty>"}`,
+  ].join("; ");
+  assert.equal(launchError, null, `Owned parent spawn failed: ${diagnostics}`);
+  assert.ok(childPidText, `Timed out waiting for child.pid: ${diagnostics}`);
+  const childPid = Number.parseInt(childPidText, 10);
+  assert.ok(Number.isInteger(childPid) && childPid > 0, `Invalid child PID: ${diagnostics}`);
+  assert.equal(closeError, null, `Owned process cleanup failed: ${diagnostics}`);
+
+  const goneDeadline = Date.now() + 5_000;
+  while (processIsAlive(childPid) && Date.now() < goneDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(processIsAlive(owned?.pid ?? 0), false, `Owned parent is still running: ${diagnostics}`);
+  assert.equal(processIsAlive(childPid), false, `Detached descendant is still running: ${diagnostics}`);
+});
+
+test("cleanup stays fail-closed when a parent dies before tracking", async () => {
+  const pidFile = join(await mkdtemp(join(tmpdir(), "redline-untracked-orphan-")), "child.pid");
+  const parentScript = [
+    "import { spawn } from 'node:child_process';",
+    "import { writeFileSync } from 'node:fs';",
+    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
+    "child.unref();",
+    `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+    "process.exit(0);",
+  ].join("");
+  const parent = spawn(process.execPath, ["--input-type=module", "-e", parentScript], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  assert.ok(parent.pid);
+  await new Promise((resolve) => parent.on("close", resolve));
+  const childPid = Number.parseInt(await readFile(pidFile, "utf8"), 10);
+  try {
+    const cleanup = await cleanupOwnedProcesses({ rootPid: parent.pid, persisted: [] });
+    assert.equal(cleanup.verified, false);
+    assert.match(cleanup.reason ?? "", /before its descendants could be tracked/);
+  } finally {
+    if (processIsAlive(childPid)) {
+      try {
+        process.kill(childPid);
+      } catch {
+        // The probe child may already have exited.
+      }
+    }
+  }
 });
 
 test("a dead Tirion parent with surviving children is handled safely", async () => {
