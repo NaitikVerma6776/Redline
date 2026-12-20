@@ -1,9 +1,12 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { beginProcessTracking, type ProcessCleanupResult, type TrackedProcess } from "../adapters/process-tree.js";
 import { tirionEnv } from "../adapters/tirion.js";
 import { redactSecrets } from "../log.js";
 import { parseTirionJsonl, summarizeToolEvidence, type TirionExecutionEvidence } from "./tools.js";
+
+export const DEFAULT_TIRION_TIMEOUT_SECONDS = 900;
+export const TIRION_PARENT_TIMEOUT_GRACE_SECONDS = 15;
 
 export interface TirionFixRequest {
   readonly executable: string;
@@ -24,6 +27,9 @@ export interface TirionFixResult {
   readonly stdoutPath: string;
   readonly resultPath: string;
   readonly error: string | null;
+  readonly processId: number | null;
+  readonly cleanupVerified: boolean;
+  readonly trackedProcesses: readonly TrackedProcess[];
 }
 
 export function extractTirionError(resultText: string | null, stderr: string): string | null {
@@ -83,37 +89,71 @@ export const runRealTirionFix: TirionFixRunner = async (request) => {
   const resultPath = join(request.evidenceDir, "tirion-result.json");
   const args = tirionBuildArgs(request, resultPath);
 
-  const outcome = await new Promise<{ exitCode: number; timedOut: boolean; stdout: Buffer; stderr: Buffer }>(
-    (resolve, reject) => {
+  const outcome = await new Promise<{
+    exitCode: number;
+    timedOut: boolean;
+    stdout: Buffer;
+    stderr: Buffer;
+    processId: number | null;
+    cleanup: ProcessCleanupResult;
+  }>((resolve, reject) => {
+    void (async () => {
+      const { spawn } = await import("node:child_process");
       const child = spawn(request.executable, args, {
         cwd: request.worktreePath,
         env: tirionEnv(),
         windowsHide: true,
+        detached: process.platform !== "win32",
       });
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
       let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill();
-      }, (request.timeoutSeconds + 15) * 1000);
-      child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-      child.on("error", (error) => {
+      let trackerReady = Promise.resolve();
+      let tracker: Awaited<ReturnType<typeof beginProcessTracking>> | null = null;
+      if (child.pid) {
+        trackerReady = beginProcessTracking(child.pid).then((started) => {
+          tracker = started;
+        });
+      }
+      const finish = async (code: number | null) => {
         clearTimeout(timer);
-        reject(error);
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
+        await trackerReady.catch(() => undefined);
+        const cleanup = tracker
+          ? await tracker.stopAndVerify()
+          : {
+              verified: false,
+              remaining: [],
+              tracked: [],
+              reason: "Tirion started without a trackable process id.",
+            };
         resolve({
           exitCode: code ?? 1,
           timedOut,
           stdout: Buffer.concat(stdout),
           stderr: Buffer.concat(stderr),
+          processId: child.pid ?? null,
+          cleanup,
         });
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        void trackerReady
+          .then(() => tracker?.stopAndVerify())
+          .catch(() => undefined);
+      }, (request.timeoutSeconds + TIRION_PARENT_TIMEOUT_GRACE_SECONDS) * 1000);
+      child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        void trackerReady
+          .then(() => tracker?.stopAndVerify())
+          .finally(() => reject(error));
       });
-    },
-  );
+      child.on("close", (code) => {
+        void finish(code);
+      });
+    })().catch(reject);
+  });
 
   await writeFile(stdoutPath, outcome.stdout);
   await writeFile(stderrPath, redactSecrets(outcome.stderr.toString("utf8")), "utf8");
@@ -147,5 +187,8 @@ export const runRealTirionFix: TirionFixRunner = async (request) => {
     stdoutPath,
     resultPath,
     error: extractTirionError(resultText, redactSecrets(stderrText)),
+    processId: outcome.processId,
+    cleanupVerified: outcome.cleanup.verified,
+    trackedProcesses: outcome.cleanup.tracked,
   };
 };

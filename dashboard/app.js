@@ -78,7 +78,7 @@ function renderHistory(snapshot) {
     const cells = [
       item.issueKey,
       text(item.severity),
-      item.filesChanged ? item.filesChanged.join(", ") || "None" : "Unavailable",
+      Array.isArray(item.filesChanged) ? item.filesChanged.join(", ") || "None" : "Unavailable",
       item.testResult,
       text(item.qualityGate),
       text(item.pullRequestUrl),

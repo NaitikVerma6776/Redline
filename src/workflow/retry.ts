@@ -8,9 +8,32 @@ export interface RetryOptions {
 
 export function isTransientFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
+  if (/repository tests (failed|timed out)/i.test(message)) {
+    return false;
+  }
   return /timeout|timed out|429|502|503|504|ECONNRESET|ECONNREFUSED|ETIMEDOUT|unavailable|temporar|network|server5xx|capacity|high[\s-]?demand/i.test(
     message,
   );
+}
+
+export function isRetryableFixFailure(report: {
+  readonly status: string;
+  readonly reason: string;
+  readonly changedFiles: readonly string[];
+}): boolean {
+  if (report.status !== "failed") {
+    return false;
+  }
+  if (report.changedFiles.length > 0) {
+    return false;
+  }
+  if (/repository tests (failed|timed out)/i.test(report.reason)) {
+    return false;
+  }
+  if (/tirion timed out/i.test(report.reason)) {
+    return false;
+  }
+  return isTransientFailure(report.reason);
 }
 
 export async function withBoundedRetry<T>(run: () => Promise<T>, options: RetryOptions): Promise<T> {

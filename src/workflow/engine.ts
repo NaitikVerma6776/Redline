@@ -28,7 +28,7 @@ import { scanProductionProject, writeScanReport } from "../scan/scanner.js";
 import type { ScanReport } from "../scan/types.js";
 import type { JsonValue } from "@future-agi/omega-core";
 import { acquireLock, releaseLock } from "./lock.js";
-import { isTransientFailure, withBoundedRetry } from "./retry.js";
+import { isRetryableFixFailure, isTransientFailure, withBoundedRetry } from "./retry.js";
 import {
   activeWorkflowPath,
   createWorkflowState,
@@ -70,7 +70,7 @@ function emptyFix(): FixAttemptReport {
   };
 }
 
-export function createLiveOperations(runtime: ShiftRuntime): ShiftOperations {
+export function createLiveOperations(runtime: ShiftRuntime, workflowId: string): ShiftOperations {
   return {
     async scan() {
       const client = new SonarClient(runtime.config.sonarHostUrl, runtime.config.sonarToken);
@@ -84,6 +84,7 @@ export function createLiveOperations(runtime: ShiftRuntime): ShiftOperations {
         defaultBranch: "main",
         startPoint: "HEAD",
         worktreeRoot: join(runtime.paths.omega, "worktrees"),
+        workflowId,
       });
     },
     async propose(scan, fix) {
@@ -239,7 +240,7 @@ export function buildShiftWorkflow(runtime: ShiftRuntime, workflowId: string, jo
       }
       const fix = await withBoundedRetry(async () => {
         const next = await journalSafeOps.fix(scan);
-        if (next.status === "failed" && isTransientFailure(next.reason)) {
+        if (isRetryableFixFailure(next)) {
           throw new Error(next.reason);
         }
         return next;
@@ -411,7 +412,7 @@ export async function startShift(runtime: ShiftRuntime, workflowId: string, oper
   });
   await persist(runtime, initial, {});
   await acquireLock(runtime.paths.locks, "runner", workflowId);
-  const ops = operations ?? runtime.operations ?? createLiveOperations(runtime);
+  const ops = operations ?? runtime.operations ?? createLiveOperations(runtime, workflowId);
   const { runner, workflow, files } = createShiftRunner(runtime, workflowId, ops);
   await appendRunLog(files.log, { event: "shift_start", workflowId, mode: runtime.config.mode });
   try {
@@ -465,7 +466,7 @@ export async function resumeShift(
   checkpoint: AgentWorkflowCheckpoint,
   operations?: ShiftOperations,
 ) {
-  const ops = operations ?? runtime.operations ?? createLiveOperations(runtime);
+  const ops = operations ?? runtime.operations ?? createLiveOperations(runtime, workflowId);
   const files = shiftPaths(runtime.paths, workflowId);
   await acquireLock(runtime.paths.locks, "runner", workflowId);
   await appendRunLog(files.log, {

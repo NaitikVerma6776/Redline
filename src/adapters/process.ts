@@ -7,7 +7,7 @@ export interface CommandResult {
   readonly timedOut: boolean;
 }
 
-function stopProcessTree(pid: number | undefined): Promise<void> {
+export function stopProcessTree(pid: number | undefined): Promise<void> {
   if (!pid) {
     return Promise.resolve();
   }

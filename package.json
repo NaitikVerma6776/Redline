@@ -10,6 +10,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:offline": "tsx --test --test-concurrency=1 --test-skip-pattern \"^live \" tests/*.test.ts",
+    "test:live": "tsx --test --test-concurrency=1 --test-name-pattern \"^live \" tests/*.test.ts",
     "smoke": "tsx src/smoke/minimal-workflow.ts",
     "drill:crash": "tsx src/smoke/crash-drill.ts",
     "probe:subagent": "tsx src/smoke/subagent-probe.ts",

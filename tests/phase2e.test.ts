@@ -13,7 +13,7 @@ import type { ProposalReport } from "../src/propose/types.js";
 import type { ScanReport } from "../src/scan/types.js";
 import { resumeShift, shiftPaths, startShift } from "../src/workflow/engine.js";
 import { acquireLock } from "../src/workflow/lock.js";
-import { isTransientFailure, withBoundedRetry } from "../src/workflow/retry.js";
+import { isRetryableFixFailure, isTransientFailure, withBoundedRetry } from "../src/workflow/retry.js";
 import { createRunnerControl, runUnattendedShift } from "../src/workflow/runner.js";
 import {
   createWorkflowState,
@@ -483,6 +483,77 @@ test("a transient Tirion provider failure is retried a bounded number of times a
       process.env.SONAR_TOKEN = previous;
     }
   }
+});
+
+test("an execution timeout after a code edit is not retried", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-tirion-timeout-edit-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  await assert.rejects(
+    () =>
+      startShift(
+        { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
+        "shift-tirion-timeout-edit",
+        {
+          async scan() {
+            return eligibleScan();
+          },
+          async fix() {
+            fixes += 1;
+            return {
+              ...failedFix("Tirion timed out. interrupted by termination signal (SIGTERM)"),
+              changedFiles: ["sample.js"],
+              worktreePath: join(root, "worktree"),
+              testPassed: null,
+            };
+          },
+          async propose() {
+            throw new Error("propose should not run after a failed fix");
+          },
+        },
+      ),
+    /timed out/,
+  );
+  assert.equal(fixes, 1);
+  assert.equal(
+    isRetryableFixFailure({
+      status: "failed",
+      reason: "Tirion timed out. interrupted by termination signal (SIGTERM)",
+      changedFiles: ["sample.js"],
+    }),
+    false,
+  );
+});
+
+test("a genuine repository test failure is not retried as a provider failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-test-failure-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  await assert.rejects(
+    () =>
+      startShift(
+        { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
+        "shift-test-failure",
+        {
+          async scan() {
+            return eligibleScan();
+          },
+          async fix() {
+            fixes += 1;
+            return {
+              ...failedFix("Repository tests failed after the proposed fix. Exit code 2."),
+              changedFiles: ["sample.js"],
+              testPassed: false,
+            };
+          },
+          async propose() {
+            throw new Error("propose should not run after a failed fix");
+          },
+        },
+      ),
+    /tests failed/,
+  );
+  assert.equal(fixes, 1);
 });
 
 test("a permanent Tirion provider failure is not retried indefinitely", async () => {

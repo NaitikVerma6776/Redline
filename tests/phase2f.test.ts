@@ -302,6 +302,183 @@ test("dashboard still reports failed when tests actually ran and failed", async 
   assert.equal(snapshot.history.items.some((item) => item.issueKey === "AaFixture1" && item.testResult === "failed"), true);
 });
 
+test("dashboard shows retained timeout files and does not reuse a stale fix report", async () => {
+  const root = await runtimeRoot();
+  const paths = redlinePaths(root);
+  await writeActive(root, {
+    workflowId: "shift-current",
+    shiftId: "shift-current",
+    stage: "select",
+    status: "failed",
+    scanStatus: "success",
+    fixStatus: "failed",
+    issueKey: "AaFixture1",
+    completedStages: ["scan"],
+    failure: "Tirion timed out. interrupted by termination signal (SIGTERM)",
+  });
+  await mkdir(paths.workflows, { recursive: true });
+  await writeFile(
+    join(paths.workflows, "shift-current-scan.json"),
+    JSON.stringify({
+      repository: "NaitikVerma6776/nightshift",
+      projectKey: "NaitikVerma6776_nightshift",
+      analysisId: "analysis-current",
+      scannedAt: "2026-12-19T20:37:13.896Z",
+      totalIssues: 1,
+      countsByType: {},
+      countsBySeverity: {},
+      issues: [
+        {
+          key: "AaFixture1",
+          rule: "javascript:S1764",
+          severity: "MAJOR",
+          type: "BUG",
+          category: "BUG",
+          component: "NaitikVerma6776_nightshift:sample.js",
+          filePath: "sample.js",
+          line: 2,
+          message: "Correct one of the identical sub-expressions.",
+          status: "OPEN",
+          priority: 330,
+          manualReview: false,
+          reviewReason: null,
+          eligibleForPhase2C: true,
+        },
+      ],
+      manualReview: [],
+      scannerStatus: "success",
+      eligibleForPhase2C: true,
+      error: null,
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(paths.workflows, "shift-old-fix.json"),
+    JSON.stringify({
+      started: true,
+      status: "failed",
+      reason: "Repository tests failed after the proposed fix.",
+      issueKey: "AaFixture1",
+      branch: "redline/fix-AaFixture1",
+      worktreePath: null,
+      changedFiles: [],
+      testPassed: false,
+      toolCalls: 2,
+      defaultBranchShaBefore: "old",
+      defaultBranchShaAfter: "old",
+      evidenceDir: null,
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(paths.workflows, "shift-current-fix.json"),
+    JSON.stringify({
+      started: true,
+      status: "failed",
+      reason: "Tirion timed out. interrupted by termination signal (SIGTERM)",
+      issueKey: "AaFixture1",
+      branch: "redline/fix-AaFixture1",
+      worktreePath: "C:/tmp/worktree",
+      changedFiles: ["sample.js"],
+      testPassed: null,
+      toolCalls: 4,
+      defaultBranchShaBefore: "abc",
+      defaultBranchShaAfter: "abc",
+      evidenceDir: null,
+    }),
+    "utf8",
+  );
+  const snapshot = await loadDashboardSnapshot({
+    paths,
+    stallMs: 60_000,
+    refreshMs: 5_000,
+  });
+  const item = snapshot.history.items.find((entry) => entry.issueKey === "AaFixture1");
+  assert.deepEqual(item?.filesChanged, ["sample.js"]);
+  assert.equal(item?.testResult, "Not run");
+  assert.notEqual(item?.testResult, "failed");
+});
+
+test("dashboard refuses unbound stale evidence", async () => {
+  const root = await runtimeRoot();
+  const paths = redlinePaths(root);
+  await writeActive(root, {
+    workflowId: "shift-current",
+    shiftId: "shift-current",
+    stage: "fix",
+    status: "failed",
+    scanStatus: "success",
+    fixStatus: "failed",
+    issueKey: "AaFixture1",
+    completedStages: ["scan"],
+    failure: "Tirion timed out.",
+  });
+  await mkdir(paths.workflows, { recursive: true });
+  await mkdir(paths.evidence, { recursive: true });
+  await writeFile(
+    join(paths.workflows, "shift-current-scan.json"),
+    JSON.stringify({
+      repository: "NaitikVerma6776/nightshift",
+      projectKey: "NaitikVerma6776_nightshift",
+      analysisId: "analysis-current",
+      scannedAt: "2026-12-19T20:37:13.896Z",
+      totalIssues: 1,
+      countsByType: {},
+      countsBySeverity: {},
+      issues: [
+        {
+          key: "AaFixture1",
+          rule: "javascript:S1764",
+          severity: "MAJOR",
+          type: "BUG",
+          category: "BUG",
+          component: "NaitikVerma6776_nightshift:sample.js",
+          filePath: "sample.js",
+          line: 2,
+          message: "Correct one of the identical sub-expressions.",
+          status: "OPEN",
+          priority: 330,
+          manualReview: false,
+          reviewReason: null,
+          eligibleForPhase2C: true,
+        },
+      ],
+      manualReview: [],
+      scannerStatus: "success",
+      eligibleForPhase2C: true,
+      error: null,
+    }),
+    "utf8",
+  );
+  await writeFile(
+    join(paths.evidence, "phase-2c-fix-report.json"),
+    JSON.stringify({
+      started: true,
+      status: "failed",
+      reason: "Repository tests failed after the proposed fix.",
+      issueKey: "AaFixture1",
+      branch: "redline/fix-AaFixture1",
+      worktreePath: null,
+      changedFiles: ["stale.js"],
+      testPassed: false,
+      toolCalls: 2,
+      defaultBranchShaBefore: "old",
+      defaultBranchShaAfter: "old",
+      evidenceDir: null,
+    }),
+    "utf8",
+  );
+  const snapshot = await loadDashboardSnapshot({
+    paths,
+    stallMs: 60_000,
+    refreshMs: 5_000,
+  });
+  const item = snapshot.history.items.find((entry) => entry.issueKey === "AaFixture1");
+  assert.equal(item?.filesChanged, null);
+  assert.equal(item?.testResult, "Not run");
+  assert.notEqual(item?.testResult, "failed");
+});
+
 test("dashboard API is read-only and returns the persisted snapshot", async () => {
   const root = await runtimeRoot();
   await writeActive(root, {

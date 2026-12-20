@@ -1,5 +1,5 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   assertIsolatedBranch,
   changedFiles,
@@ -7,6 +7,11 @@ import {
   currentSha,
   removeIsolatedWorktree,
 } from "../adapters/git.js";
+import {
+  cleanupOwnedProcesses,
+  type ProcessCleanupResult,
+  type TrackedProcess,
+} from "../adapters/process-tree.js";
 import {
   formatTestEvidence,
   repositoryTestFailureReason,
@@ -17,17 +22,34 @@ import { intendedRepository, type RedlineConfig } from "../config.js";
 import { appendRunLog, redactSecrets } from "../log.js";
 import type { RedlinePaths } from "../paths.js";
 import type { ScanReport, ScannedIssue } from "../scan/types.js";
-import { assertGenuineFixEvidence } from "./tools.js";
-import { runRealTirionFix, type TirionFixRunner } from "./tirion-runner.js";
+import { loadBoundEvidence, type EvidenceIdentity } from "./evidence-identity.js";
+import { assertGenuineFixEvidence, type TirionExecutionEvidence } from "./tools.js";
+import {
+  DEFAULT_TIRION_TIMEOUT_SECONDS,
+  runRealTirionFix,
+  type TirionFixRunner,
+} from "./tirion-runner.js";
+import {
+  assertOwnedWorktree,
+  readWorktreeOwner,
+  worktreeLocation,
+  writeWorktreeOwner,
+  type WorktreeOwner,
+} from "./worktree-owner.js";
 
 export interface FixEngineOptions {
   readonly repoPath: string;
   readonly defaultBranch: string;
   readonly startPoint: string;
   readonly worktreeRoot: string;
+  readonly workflowId: string;
   readonly timeoutSeconds?: number;
   readonly maxToolCalls?: number;
   readonly runner?: TirionFixRunner;
+  readonly cleanupProcesses?: (input: {
+    readonly rootPid: number | null;
+    readonly persisted: readonly TrackedProcess[];
+  }) => Promise<ProcessCleanupResult>;
 }
 
 export interface FixAttemptReport {
@@ -43,13 +65,12 @@ export interface FixAttemptReport {
   readonly defaultBranchShaBefore: string;
   readonly defaultBranchShaAfter: string;
   readonly evidenceDir: string | null;
+  readonly workflowId?: string | null;
+  readonly attemptId?: string | null;
+  readonly baseSha?: string | null;
 }
 
 const DISPOSABLE_REPOS = ["redline-phase15-sonar", "redline-phase1-probe-20261218193744"];
-
-function branchName(issueKey: string): string {
-  return `redline/fix-${issueKey.replace(/[^A-Za-z0-9._-]/g, "-")}`;
-}
 
 async function exists(path: string): Promise<boolean> {
   try {
@@ -145,6 +166,42 @@ async function buildPrompt(issue: ScannedIssue, worktreePath: string): Promise<s
   ].join("\n");
 }
 
+function identityFor(
+  options: FixEngineOptions,
+  issueKey: string,
+  worktreePath: string,
+  attemptId: string,
+  baseSha: string,
+): EvidenceIdentity {
+  return {
+    workflowId: options.workflowId,
+    issueKey,
+    worktreePath,
+    attemptId,
+    baseSha,
+    repoPath: options.repoPath,
+  };
+}
+
+async function writeBoundEvidence(
+  evidenceDir: string,
+  identity: EvidenceIdentity,
+  evidence: TirionExecutionEvidence,
+  trackedProcesses: readonly TrackedProcess[],
+): Promise<void> {
+  await writeFile(join(evidenceDir, "identity.json"), `${JSON.stringify(identity, null, 2)}\n`, "utf8");
+  await writeFile(
+    join(evidenceDir, "tool-events.json"),
+    `${redactSecrets(JSON.stringify(evidence, null, 2))}\n`,
+    "utf8",
+  );
+  await writeFile(
+    join(evidenceDir, "process-tree.json"),
+    `${JSON.stringify({ trackedProcesses }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
 export async function runFixEngine(
   config: RedlineConfig,
   paths: RedlinePaths,
@@ -152,6 +209,9 @@ export async function runFixEngine(
   options: FixEngineOptions,
 ): Promise<FixAttemptReport> {
   assertProductionFixTarget(options.repoPath);
+  if (!options.workflowId) {
+    throw new Error("A workflow ID is required before creating or reusing a fix worktree.");
+  }
   const defaultBranchShaBefore = await currentSha(options.repoPath);
   const logPath = join(paths.runs, `phase2c-${Date.now()}.jsonl`);
   await appendRunLog(logPath, {
@@ -159,6 +219,7 @@ export async function runFixEngine(
     repository: intendedRepository(config),
     projectKey: scan.projectKey,
     eligible: scan.eligibleForPhase2C,
+    workflowId: options.workflowId,
   });
 
   const issue = selectEligibleIssue(scan);
@@ -176,6 +237,9 @@ export async function runFixEngine(
       defaultBranchShaBefore,
       defaultBranchShaAfter: await currentSha(options.repoPath),
       evidenceDir: null,
+      workflowId: options.workflowId,
+      attemptId: null,
+      baseSha: defaultBranchShaBefore,
     };
     await appendRunLog(logPath, { event: "fix_skipped", reason: report.reason });
     await writeReport(paths, report);
@@ -198,108 +262,261 @@ export async function runFixEngine(
       defaultBranchShaBefore,
       defaultBranchShaAfter: await currentSha(options.repoPath),
       evidenceDir: null,
+      workflowId: options.workflowId,
+      attemptId: null,
+      baseSha: defaultBranchShaBefore,
     };
     await appendRunLog(logPath, { event: "fix_rejected", issueKey: issue.key, reason: report.reason });
     await writeReport(paths, report);
     return report;
   }
 
-  const branch = branchName(issue.key);
-  assertIsolatedBranch(branch, options.defaultBranch);
-  const worktreePath = join(options.worktreeRoot, branch.replace(/[\\/]/g, "-"));
-  const evidenceDir = join(paths.evidence, `phase2c-${issue.key}`);
-  await mkdir(options.worktreeRoot, { recursive: true });
+  const location = worktreeLocation(options.worktreeRoot, options.workflowId, issue.key);
+  assertIsolatedBranch(location.branch, options.defaultBranch);
+  const attemptId = `${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  const evidenceDir = join(paths.evidence, `phase2c-${options.workflowId}-${issue.key}-${attemptId}`);
+  await mkdir(dirname(location.worktreePath), { recursive: true });
   await mkdir(evidenceDir, { recursive: true });
 
   let created = false;
+  let retainedEdit = false;
+  let timedOut = false;
+  let interruptedAfterEdit = false;
   let toolCalls = 0;
   let testsStarted = false;
   let testPassed: boolean | null = null;
   let files: readonly string[] = [];
+  let preserveWorktree = false;
+  let owner: WorktreeOwner | null = null;
+  const cleanup = options.cleanupProcesses ?? ((input) => cleanupOwnedProcesses(input));
+
+  const reportBase = {
+    issueKey: issue.key,
+    branch: location.branch,
+    workflowId: options.workflowId,
+    attemptId,
+    baseSha: defaultBranchShaBefore,
+  };
+
   try {
-    if (await exists(worktreePath)) {
-      await removeIsolatedWorktree({
-        repo: options.repoPath,
-        worktreePath,
-        branch,
+    if (await exists(location.worktreePath)) {
+      owner = await readWorktreeOwner(location.ownerPath);
+      if (!owner) {
+        throw new Error("Refusing to adopt an unexpected or unowned worktree.");
+      }
+      await assertOwnedWorktree({
+        repoPath: options.repoPath,
+        location,
+        owner,
         defaultBranch: options.defaultBranch,
       });
-      await appendRunLog(logPath, { event: "abandoned_worktree_removed", branch, worktreePath });
+      const existing = await changedFiles(location.worktreePath).catch(() => []);
+      if (existing.length > 0) {
+        retainedEdit = true;
+        created = true;
+        preserveWorktree = true;
+        files = existing;
+        await appendRunLog(logPath, {
+          event: "edited_worktree_retained",
+          branch: location.branch,
+          worktreePath: location.worktreePath,
+          workflowId: options.workflowId,
+          files: existing,
+        });
+      } else {
+        await removeIsolatedWorktree({
+          repo: options.repoPath,
+          worktreePath: location.worktreePath,
+          branch: location.branch,
+          defaultBranch: options.defaultBranch,
+        });
+        await rm(location.ownerPath, { force: true });
+        await appendRunLog(logPath, {
+          event: "abandoned_worktree_removed",
+          branch: location.branch,
+          worktreePath: location.worktreePath,
+        });
+      }
+    } else if (await exists(location.ownerPath)) {
+      const staleOwner = await readWorktreeOwner(location.ownerPath);
+      if (
+        !staleOwner ||
+        staleOwner.workflowId !== options.workflowId ||
+        staleOwner.issueKey !== issue.key
+      ) {
+        throw new Error("Refusing to continue because an ownership record exists without its worktree.");
+      }
+      await rm(location.ownerPath, { force: true });
     }
-    await createIsolatedWorktree({
-      repo: options.repoPath,
-      worktreePath,
-      branch,
-      startPoint: options.startPoint,
-      defaultBranch: options.defaultBranch,
-    });
-    created = true;
-    await appendRunLog(logPath, { event: "worktree_created", branch, worktreePath, issueKey: issue.key });
 
-    const prompt = await buildPrompt(issue, worktreePath);
-    await writeFile(join(evidenceDir, "tirion-prompt.txt"), `${redactSecrets(prompt)}\n`, "utf8");
+    let evidence: TirionExecutionEvidence;
+    let resultToolCalls = 0;
+    let tirionError: string | null = null;
+    let trackedProcesses: readonly TrackedProcess[] = owner?.trackedProcesses ?? [];
 
-    const runner = options.runner ?? runRealTirionFix;
-    const tirion = await runner({
-      executable: config.tirionPath,
-      worktreePath,
-      prompt,
-      evidenceDir,
-      timeoutSeconds: options.timeoutSeconds ?? 420,
-      provider: config.tirionBuildProvider,
-      model: config.tirionBuildModel,
-    });
-    toolCalls = tirion.evidence.toolCalls;
-    await writeFile(
-      join(evidenceDir, "tool-events.json"),
-      `${redactSecrets(JSON.stringify(tirion.evidence, null, 2))}\n`,
-      "utf8",
-    );
-    const tirionError = tirion.error ? redactSecrets(tirion.error) : null;
-    await appendRunLog(logPath, {
-      event: "tirion_finished",
-      issueKey: issue.key,
-      exitCode: tirion.exitCode,
-      timedOut: tirion.timedOut,
-      toolCalls: tirion.evidence.toolCalls,
-      error: tirionError,
-    });
+    if (!retainedEdit) {
+      const createdTree = await createIsolatedWorktree({
+        repo: options.repoPath,
+        worktreePath: location.worktreePath,
+        branch: location.branch,
+        startPoint: options.startPoint,
+        defaultBranch: options.defaultBranch,
+      });
+      created = true;
+      owner = {
+        workflowId: options.workflowId,
+        issueKey: issue.key,
+        repoPath: options.repoPath,
+        branch: location.branch,
+        worktreePath: location.worktreePath,
+        baseSha: createdTree.startSha,
+        lastAttemptId: attemptId,
+        lastEvidenceDir: evidenceDir,
+        trackedProcesses: [],
+      };
+      await writeWorktreeOwner(location.ownerPath, owner);
+      await appendRunLog(logPath, {
+        event: "worktree_created",
+        branch: location.branch,
+        worktreePath: location.worktreePath,
+        issueKey: issue.key,
+        workflowId: options.workflowId,
+      });
 
-    if (tirion.timedOut) {
-      throw new Error(tirionError ? `Tirion timed out. ${tirionError}` : "Tirion timed out.");
-    }
-    if (tirion.exitCode !== 0) {
-      throw new Error(
-        tirionError ? `Tirion exited ${tirion.exitCode}. ${tirionError}` : `Tirion exited ${tirion.exitCode}.`,
+      const prompt = await buildPrompt(issue, location.worktreePath);
+      await writeFile(join(evidenceDir, "tirion-prompt.txt"), `${redactSecrets(prompt)}\n`, "utf8");
+
+      const runner = options.runner ?? runRealTirionFix;
+      const tirion = await runner({
+        executable: config.tirionPath,
+        worktreePath: location.worktreePath,
+        prompt,
+        evidenceDir,
+        timeoutSeconds: options.timeoutSeconds ?? DEFAULT_TIRION_TIMEOUT_SECONDS,
+        provider: config.tirionBuildProvider,
+        model: config.tirionBuildModel,
+      });
+      trackedProcesses = tirion.trackedProcesses ?? [];
+      const processCleanup = await cleanup({
+        rootPid: tirion.processId ?? null,
+        persisted: trackedProcesses,
+      });
+      trackedProcesses = processCleanup.tracked.length > 0 ? processCleanup.tracked : trackedProcesses;
+      owner = { ...owner, trackedProcesses, lastAttemptId: attemptId, lastEvidenceDir: evidenceDir };
+      await writeWorktreeOwner(location.ownerPath, owner);
+      toolCalls = tirion.evidence.toolCalls;
+      evidence = tirion.evidence;
+      resultToolCalls = tirion.resultToolCalls;
+      timedOut = tirion.timedOut;
+      tirionError = tirion.error ? redactSecrets(tirion.error) : null;
+      await writeBoundEvidence(
+        evidenceDir,
+        identityFor(options, issue.key, location.worktreePath, attemptId, owner.baseSha),
+        tirion.evidence,
+        trackedProcesses,
       );
-    }
-    assertGenuineFixEvidence(
-      tirion.evidence,
-      tirion.resultToolCalls,
-      options.maxToolCalls ?? 40,
-      issue.filePath,
-    );
+      if (!processCleanup.verified || tirion.cleanupVerified === false) {
+        throw new Error(
+          processCleanup.reason ?? "Tirion process cleanup could not be verified. Repository tests were not started.",
+        );
+      }
+      await appendRunLog(logPath, {
+        event: "tirion_finished",
+        issueKey: issue.key,
+        exitCode: tirion.exitCode,
+        timedOut: tirion.timedOut,
+        toolCalls: tirion.evidence.toolCalls,
+        error: tirionError,
+      });
 
-    files = await changedFiles(worktreePath);
+      files = await changedFiles(location.worktreePath);
+      if (files.length > 0) {
+        preserveWorktree = true;
+      }
+
+      if (tirion.timedOut && files.length === 0) {
+        throw new Error(tirionError ? `Tirion timed out. ${tirionError}` : "Tirion timed out.");
+      }
+      if (!tirion.timedOut && tirion.exitCode !== 0) {
+        interruptedAfterEdit = files.length > 0;
+        throw new Error(
+          tirionError ? `Tirion exited ${tirion.exitCode}. ${tirionError}` : `Tirion exited ${tirion.exitCode}.`,
+        );
+      }
+    } else {
+      if (!owner?.lastEvidenceDir || !owner.lastAttemptId) {
+        throw new Error("An edited worktree was retained, but no bound prior evidence identity was found.");
+      }
+      const priorEvidenceDir = owner.lastEvidenceDir;
+      const priorAttemptId = owner.lastAttemptId;
+      const priorBaseSha = owner.baseSha;
+      const processCleanup = await cleanup({
+        rootPid: null,
+        persisted: owner.trackedProcesses,
+      });
+      trackedProcesses = processCleanup.tracked;
+      owner = { ...owner, trackedProcesses };
+      await writeWorktreeOwner(location.ownerPath, owner);
+      if (!processCleanup.verified) {
+        throw new Error(
+          processCleanup.reason ?? "Retained-worktree process cleanup could not be verified. Repository tests were not started.",
+        );
+      }
+      evidence = await loadBoundEvidence(priorEvidenceDir, {
+        workflowId: options.workflowId,
+        issueKey: issue.key,
+        worktreePath: location.worktreePath,
+        attemptId: priorAttemptId,
+        baseSha: priorBaseSha,
+        repoPath: options.repoPath,
+      });
+      resultToolCalls = evidence.toolCalls;
+      toolCalls = evidence.toolCalls;
+      await writeBoundEvidence(
+        evidenceDir,
+        identityFor(options, issue.key, location.worktreePath, attemptId, owner.baseSha),
+        evidence,
+        trackedProcesses,
+      );
+      owner = { ...owner, lastAttemptId: attemptId, lastEvidenceDir: evidenceDir, trackedProcesses };
+      await writeWorktreeOwner(location.ownerPath, owner);
+    }
+
+    assertGenuineFixEvidence(evidence, resultToolCalls, options.maxToolCalls ?? 40, issue.filePath);
+
+    if (files.length === 0) {
+      files = await changedFiles(location.worktreePath);
+    }
     if (files.length === 0) {
       throw new Error("Tirion made tool calls but no source file changed.");
     }
+    preserveWorktree = true;
     for (const file of files) {
-      assertInsideWorktree(worktreePath, file);
+      assertInsideWorktree(location.worktreePath, file);
     }
     if (issue.filePath && !files.includes(issue.filePath) && !files.some((file) => file.endsWith(issue.filePath ?? ""))) {
       throw new Error("The changed files do not include the issue file.");
     }
 
+    const preTestCleanup = await cleanup({
+      rootPid: null,
+      persisted: trackedProcesses,
+    });
+    if (!preTestCleanup.verified) {
+      throw new Error(
+        preTestCleanup.reason ?? "Process cleanup could not be verified before repository tests.",
+      );
+    }
+
     testsStarted = true;
-    const relevant = await runRelevantRepositoryTests(worktreePath, issue.filePath);
+    const relevant = await runRelevantRepositoryTests(location.worktreePath, issue.filePath);
     await writeFile(join(evidenceDir, "relevant-test-output.txt"), formatTestEvidence(relevant), "utf8");
     if (!relevant.passed) {
       testPassed = false;
       throw new Error(repositoryTestFailureReason(relevant, "fix"));
     }
 
-    const tests = await runRepositoryTests(worktreePath);
+    const tests = await runRepositoryTests(location.worktreePath);
     await writeFile(join(evidenceDir, "test-output.txt"), formatTestEvidence(tests), "utf8");
     if (!tests.passed) {
       testPassed = false;
@@ -315,36 +532,48 @@ export async function runFixEngine(
     const report: FixAttemptReport = {
       started: true,
       status: "succeeded",
-      reason: "Tirion investigated, edited files with tool calls, and tests passed.",
-      issueKey: issue.key,
-      branch,
-      worktreePath,
+      reason: timedOut
+        ? "Tirion timed out after editing files. The retained worktree passed repository tests."
+        : retainedEdit
+          ? "The owned retained worktree passed repository tests."
+          : "Tirion investigated, edited files with tool calls, and tests passed.",
+      ...reportBase,
+      worktreePath: location.worktreePath,
       changedFiles: files,
       testPassed,
-      toolCalls: tirion.evidence.toolCalls,
+      toolCalls,
       defaultBranchShaBefore,
       defaultBranchShaAfter,
       evidenceDir,
     };
-    await appendRunLog(logPath, { event: "fix_succeeded", issueKey: issue.key, files });
+    await appendRunLog(logPath, { event: "fix_succeeded", issueKey: issue.key, files, timedOut });
     await writeReport(paths, report);
     return report;
   } catch (error) {
-    if (created) {
+    if (created && (await exists(location.worktreePath))) {
+      const latest = await changedFiles(location.worktreePath).catch(() => files);
+      if (latest.length > 0) {
+        files = latest;
+        preserveWorktree = true;
+      }
+    }
+    const keepEditedWorktree =
+      files.length > 0 && (timedOut || retainedEdit || interruptedAfterEdit || (preserveWorktree && testsStarted === false));
+    if (created && !keepEditedWorktree && owner) {
       await removeIsolatedWorktree({
         repo: options.repoPath,
-        worktreePath,
-        branch,
+        worktreePath: location.worktreePath,
+        branch: location.branch,
         defaultBranch: options.defaultBranch,
       });
+      await rm(location.ownerPath, { force: true });
     }
     const report: FixAttemptReport = {
       started: true,
       status: "failed",
       reason: redactSecrets(error instanceof Error ? error.message : String(error)),
-      issueKey: issue.key,
-      branch,
-      worktreePath: null,
+      ...reportBase,
+      worktreePath: keepEditedWorktree ? location.worktreePath : null,
       changedFiles: files,
       testPassed: testsStarted ? testPassed : null,
       toolCalls,
@@ -357,6 +586,8 @@ export async function runFixEngine(
       issueKey: issue.key,
       reason: report.reason,
       testPassed: report.testPassed,
+      changedFiles: report.changedFiles,
+      worktreePath: report.worktreePath,
     });
     await writeReport(paths, report);
     return report;
@@ -365,9 +596,10 @@ export async function runFixEngine(
 
 async function writeReport(paths: RedlinePaths, report: FixAttemptReport): Promise<void> {
   await mkdir(paths.evidence, { recursive: true });
-  await writeFile(
-    join(paths.evidence, "phase-2c-fix-report.json"),
-    `${redactSecrets(JSON.stringify(report, null, 2))}\n`,
-    "utf8",
-  );
+  const body = `${redactSecrets(JSON.stringify(report, null, 2))}\n`;
+  if (report.evidenceDir) {
+    await mkdir(report.evidenceDir, { recursive: true });
+    await writeFile(join(report.evidenceDir, "fix-report.json"), body, "utf8");
+  }
+  await writeFile(join(paths.evidence, "phase-2c-fix-report.json"), body, "utf8");
 }

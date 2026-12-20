@@ -56,6 +56,7 @@ async function main(): Promise<void> {
       defaultBranch: "main",
       startPoint: "HEAD",
       worktreeRoot: join(root, ".omega", "worktrees"),
+      workflowId: `cli-fix-${Date.now()}`,
     });
     console.log(JSON.stringify(report, null, 2));
     if (report.status === "failed" || report.status === "rejected") {
@@ -97,6 +98,7 @@ async function main(): Promise<void> {
       defaultBranch: "main",
       startPoint: "HEAD",
       worktreeRoot: join(root, ".omega", "worktrees"),
+      workflowId: `cli-propose-${Date.now()}`,
     });
     const report = await runProposalEngine(config, redlinePaths(root), {
       repoPath: root,

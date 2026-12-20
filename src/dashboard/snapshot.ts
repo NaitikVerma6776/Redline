@@ -230,9 +230,14 @@ async function loadScanArtifacts(paths: RedlinePaths): Promise<ScanReport[]> {
   return reports;
 }
 
-async function loadFixArtifacts(paths: RedlinePaths): Promise<FixAttemptReport[]> {
+interface LoadedFix {
+  readonly workflowId: string;
+  readonly report: FixAttemptReport;
+}
+
+async function loadFixArtifacts(paths: RedlinePaths): Promise<LoadedFix[]> {
   const names = await listDir(paths.workflows);
-  const reports: FixAttemptReport[] = [];
+  const reports: LoadedFix[] = [];
   for (const name of names) {
     if (!name.endsWith("-fix.json")) {
       continue;
@@ -240,7 +245,7 @@ async function loadFixArtifacts(paths: RedlinePaths): Promise<FixAttemptReport[]
     const loaded = await readJson(join(paths.workflows, name));
     const report = loaded ? asFixReport(loaded.value) : null;
     if (report) {
-      reports.push(report);
+      reports.push({ workflowId: name.slice(0, -"-fix.json".length), report });
     }
   }
   return reports;
@@ -305,11 +310,53 @@ function latestSuccessfulScan(scans: readonly ScanReport[]): ScanReport | null {
   return successful[0] ?? null;
 }
 
+function evidenceFixMatches(
+  report: FixAttemptReport | null,
+  workflowId: string | null | undefined,
+  issueKey: string,
+): report is FixAttemptReport {
+  return Boolean(
+    report &&
+      workflowId &&
+      report.workflowId === workflowId &&
+      report.issueKey === issueKey,
+  );
+}
+
+function fixForIssue(
+  issueKey: string,
+  current: WorkflowState | null,
+  fixes: readonly LoadedFix[],
+  states: readonly WorkflowState[],
+  evidenceFix: FixAttemptReport | null,
+): FixAttemptReport | null {
+  if (current?.issueKey === issueKey) {
+    const currentFix = fixes.find((item) => item.workflowId === current.workflowId)?.report ?? null;
+    if (currentFix?.issueKey === issueKey) {
+      return currentFix;
+    }
+    if (evidenceFixMatches(evidenceFix, current.workflowId, issueKey)) {
+      return evidenceFix;
+    }
+    return null;
+  }
+  const ranked = [...states].sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  for (const state of ranked) {
+    const match = fixes.find((item) => item.workflowId === state.workflowId && item.report.issueKey === issueKey);
+    if (match) {
+      return match.report;
+    }
+  }
+  return null;
+}
+
 function historyFrom(
   scan: ScanReport | null,
   states: readonly WorkflowState[],
-  fixes: readonly FixAttemptReport[],
+  fixes: readonly LoadedFix[],
   proposal: ProposalReport | null,
+  current: WorkflowState | null,
+  evidenceFix: FixAttemptReport | null,
 ): DashboardHistoryItem[] {
   const issues = new Map<string, ScannedIssue>();
   for (const issue of scan?.issues ?? []) {
@@ -318,13 +365,13 @@ function historyFrom(
   const keys = new Set<string>([
     ...issues.keys(),
     ...states.map((state) => state.issueKey).filter((key): key is string => Boolean(key)),
-    ...fixes.map((fix) => fix.issueKey).filter((key): key is string => Boolean(key)),
+    ...fixes.map((fix) => fix.report.issueKey).filter((key): key is string => Boolean(key)),
     ...(proposal?.issueKey ? [proposal.issueKey] : []),
   ]);
   return [...keys].map((issueKey) => {
     const issue = issues.get(issueKey);
     const state = states.find((item) => item.issueKey === issueKey);
-    const fix = fixes.find((item) => item.issueKey === issueKey);
+    const fix = fixForIssue(issueKey, current, fixes, states, evidenceFix);
     const matchingProposal = proposal?.issueKey === issueKey ? proposal : null;
     return {
       issueKey,
@@ -363,9 +410,6 @@ export async function loadDashboardSnapshot(options: {
   }
 
   const fixes = [...fixArtifacts];
-  if (evidenceFix && !fixes.some((fix) => fix.issueKey === evidenceFix.issueKey && fix.status === evidenceFix.status)) {
-    fixes.push(evidenceFix);
-  }
 
   const current = decision.state ?? workflows.states[0] ?? null;
   const previous = workflows.states.find((state) => state.workflowId !== current?.workflowId) ?? null;
@@ -379,8 +423,8 @@ export async function loadDashboardSnapshot(options: {
 
   const attemptedFixKeys = new Set<string>();
   for (const fix of fixes) {
-    if (fix.started && fix.status !== "no_eligible_issue") {
-      attemptedFixKeys.add(fix.issueKey ?? `fix-${fix.status}`);
+    if (fix.report.started && fix.report.status !== "no_eligible_issue") {
+      attemptedFixKeys.add(fix.report.issueKey ?? `fix-${fix.report.status}`);
     }
   }
   for (const state of workflows.states) {
@@ -390,8 +434,8 @@ export async function loadDashboardSnapshot(options: {
   }
   const completedFixKeys = new Set<string>();
   for (const fix of fixes) {
-    if (fix.status === "succeeded") {
-      completedFixKeys.add(fix.issueKey ?? "completed-fix");
+    if (fix.report.status === "succeeded") {
+      completedFixKeys.add(fix.report.issueKey ?? "completed-fix");
     }
   }
   for (const state of workflows.states) {
@@ -424,7 +468,7 @@ export async function loadDashboardSnapshot(options: {
     pullRequestUrls.add(evidenceProposal.pullRequestUrl);
   }
 
-  const historyItems = historyFrom(latestScan, workflows.states, fixes, evidenceProposal);
+  const historyItems = historyFrom(latestScan, workflows.states, fixes, evidenceProposal, current, evidenceFix);
   const historyAvailable = latestScan !== null || historyItems.length > 0 || scanDataPresent;
   const recoveryEvents = await loadRecoveryEvents(paths);
   const branchSource = evidenceProposal ?? evidenceFix;
