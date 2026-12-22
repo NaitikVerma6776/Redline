@@ -1,4 +1,4 @@
-# Redline
+# REDLINE
 
 Your autonomous open-source engineering team that works while you sleep.
 
