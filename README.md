@@ -4,7 +4,6 @@
 
 REDLINE explores how a maintenance agent can discover eligible SonarQube Cloud issues, coordinate analysis and validation, isolate proposed changes, and prepare them for human review. Its design emphasizes bounded execution, explicit checkpoints, local visibility, and fail-closed security decisions.
 
-> **Prototype status:** REDLINE is not currently an autonomous repair service. The synthetic demonstrations exercise orchestration and recovery; they do not repair a production repository. Tirion's tool transcript and broker receipts are not independently authenticated, so the unconditional trusted-provenance guard rejects production repair and proposal execution. No live pull request has been verified.
 
 ## Contents
 
