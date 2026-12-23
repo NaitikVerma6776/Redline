@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { writePrivateAtomic } from "./private-file.js";
+import { serializePrivateState } from "./log.js";
 import type { AgentWorkflowCheckpoint, AgentWorkflowStreamEvent } from "@future-agi/omega-core";
 
 export interface SavedCheckpoint {
@@ -16,10 +17,8 @@ export function createCheckpointSaver(filePath: string) {
       workflowRunId: event.workflowRunId,
       checkpoint: event.checkpoint,
     };
-    await mkdir(dirname(filePath), { recursive: true });
-    const temporaryPath = `${filePath}.tmp`;
-    await writeFile(temporaryPath, JSON.stringify(payload), "utf8");
-    await rename(temporaryPath, filePath);
+    const serialized = serializePrivateState(payload);
+    await writePrivateAtomic(filePath, serialized);
   };
 }
 

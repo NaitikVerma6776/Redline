@@ -1,7 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FixAttemptReport } from "../fix/engine.js";
-import { redactSecrets } from "../log.js";
+import { redactJsonValue, redactText } from "../log.js";
 import type { RedlinePaths } from "../paths.js";
 import type { ProposalReport } from "../propose/types.js";
 import type { ScanReport, ScannedIssue } from "../scan/types.js";
@@ -25,6 +25,9 @@ export interface DashboardHistoryItem {
   readonly testResult: string;
   readonly qualityGate: string | null;
   readonly pullRequestUrl: string | null;
+  readonly fixStatus: string;
+  readonly validationStatus: string;
+  readonly pullRequestStatus: string;
 }
 
 export interface DashboardRecoveryEvent {
@@ -34,6 +37,7 @@ export interface DashboardRecoveryEvent {
 }
 
 export interface DashboardSnapshot {
+  readonly demo?: true;
   readonly generatedAt: string;
   readonly refreshMs: number;
   readonly repository: string | null;
@@ -77,6 +81,66 @@ export interface DashboardSnapshot {
   };
 }
 
+export function createSyntheticDashboardSnapshot(refreshMs: number): DashboardSnapshot {
+  const now = new Date().toISOString();
+  return {
+    demo: true,
+    generatedAt: now,
+    refreshMs,
+    repository: "SYNTHETIC DEMO (not a repository)",
+    projectKey: null,
+    overview: {
+      workflowStatus: "DEMO / SIMULATED - RECOVERED",
+      totalScans: available(1),
+      issuesDiscovered: available(1),
+      fixesAttempted: available(1),
+      fixesCompleted: available(0),
+      validationsSucceeded: available(1),
+      validationsFailed: available(0),
+      pullRequestsCreated: available(0),
+    },
+    live: {
+      stage: "completed",
+      workflowId: "demo-shift-001",
+      lastActivityAt: now,
+      progress: "scan → repair simulation → validation → checkpoint recovery (all simulated)",
+      error: null,
+      status: "DEMO / SIMULATED - RECOVERED",
+    },
+    history: {
+      available: true,
+      reason: null,
+      items: [{
+        issueKey: "DEMO-ISSUE-001",
+        severity: "MAJOR (simulated)",
+        filesChanged: null,
+        testResult: "SIMULATED PASS",
+        qualityGate: "Not run in demo",
+        pullRequestUrl: null,
+        fixStatus: "Simulated attempt; no repository edit",
+        validationStatus: "SIMULATED PASS (fixture only)",
+        pullRequestStatus: "Disabled in demo",
+      }],
+    },
+    recovery: {
+      previousStatus: "interrupted (simulated)",
+      previousWorkflowId: "demo-shift-001",
+      events: [
+        { timestamp: now, event: "checkpoint_saved (simulated)", detail: "Checkpoint after synthetic issue discovery." },
+        { timestamp: now, event: "recovered (simulated)", detail: "Resumed at validation; fixture checks passed." },
+      ],
+      retryAttempts: { scan: 0, fix: 1, validation: 0 },
+      humanInterventionRequired: false,
+      humanInterventionReason: null,
+    },
+    safety: {
+      defaultBranchProtection: "Not applicable: demo uses no repository",
+      autoMerge: "Disabled",
+      qualityGateEnforcement: "Not run in demo",
+      secretRedaction: "Best-effort filtering; review required",
+    },
+  };
+}
 interface LoadedJson {
   readonly path: string;
   readonly value: unknown;
@@ -93,12 +157,12 @@ function available(value: number): DashboardMetric {
 async function readJson(filePath: string): Promise<LoadedJson | null> {
   try {
     const raw = await readFile(filePath, "utf8");
-    return { path: filePath, value: JSON.parse(raw) as unknown };
+    return { path: filePath, value: redactJsonValue(JSON.parse(raw) as unknown) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return null;
     }
-    return { path: filePath, value: { malformed: true, error: error instanceof Error ? error.message : String(error) } };
+    return { path: filePath, value: { malformed: true, error: "Unable to read or parse persisted JSON." } };
   }
 }
 
@@ -121,21 +185,26 @@ function asScanReport(value: unknown): ScanReport | null {
   if (!isRecord(value) || (value.scannerStatus !== "success" && value.scannerStatus !== "failed")) {
     return null;
   }
-  if (typeof value.totalIssues !== "number" || !Array.isArray(value.issues)) {
+  if (!Number.isSafeInteger(value.totalIssues) || (value.totalIssues as number) < 0 || !Array.isArray(value.issues) ||
+      !value.issues.every(issue => isRecord(issue) && typeof issue.key === "string" &&
+        (issue.severity == null || typeof issue.severity === "string"))) {
     return null;
   }
   return value as unknown as ScanReport;
 }
 
 function asFixReport(value: unknown): FixAttemptReport | null {
-  if (!isRecord(value) || typeof value.status !== "string" || typeof value.started !== "boolean") {
+  if (!isRecord(value) || typeof value.status !== "string" || typeof value.started !== "boolean" ||
+      !["issueKey", "workflowId"].every(key => value[key] == null || typeof value[key] === "string")) {
     return null;
   }
   return value as unknown as FixAttemptReport;
 }
 
 function asProposalReport(value: unknown): ProposalReport | null {
-  if (!isRecord(value) || typeof value.status !== "string" || typeof value.pullRequestCreated !== "boolean") {
+  if (!isRecord(value) || typeof value.status !== "string" || typeof value.pullRequestCreated !== "boolean" ||
+      !["issueKey", "commitSha", "analysisId", "qualityGate", "pullRequestUrl"].every(
+        key => value[key] == null || typeof value[key] === "string")) {
     return null;
   }
   return value as unknown as ProposalReport;
@@ -189,8 +258,46 @@ function shaProtection(before: string | null | undefined, after: string | null |
   return before === after ? "Default branch SHA unchanged" : "Default branch SHA changed";
 }
 
-function redactSnapshot(snapshot: DashboardSnapshot): DashboardSnapshot {
-  return JSON.parse(redactSecrets(JSON.stringify(snapshot))) as DashboardSnapshot;
+function displaySafe(value: unknown): unknown {
+  if (typeof value === "string") {
+    return redactText(value)
+      .replace(/\b[A-Za-z]:[\\/][^\r\n"'<>|]*/g, "[local path]")
+      .replace(/\/(?:Users|home)\/[^\s"'<>]+/g, "[local path]");
+  }
+  if (Array.isArray(value)) return value.map(displaySafe);
+  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, displaySafe(item)]));
+  return value;
+}
+
+function validateSnapshot(value: unknown): DashboardSnapshot {
+  const nullableString = (item: unknown): boolean => item === null || typeof item === "string";
+  const metric = (item: unknown): boolean => isRecord(item) &&
+    (item.available === true ? typeof item.value === "number" && Number.isFinite(item.value)
+      : item.available === false && typeof item.reason === "string");
+  if (!isRecord(value) || typeof value.generatedAt !== "string" ||
+      typeof value.refreshMs !== "number" || !nullableString(value.repository) || !nullableString(value.projectKey) ||
+      !isRecord(value.overview) || typeof value.overview.workflowStatus !== "string" ||
+      !["totalScans", "issuesDiscovered", "fixesAttempted", "fixesCompleted", "validationsSucceeded", "validationsFailed", "pullRequestsCreated"]
+        .every(key => metric((value.overview as Record<string, unknown>)[key])) ||
+      !isRecord(value.live) || !["scan", "fix", "propose", "completed", "failed", "unavailable"].includes(String(value.live.stage)) ||
+      !nullableString(value.live.workflowId) || !nullableString(value.live.lastActivityAt) ||
+      !nullableString(value.live.error) || typeof value.live.progress !== "string" || typeof value.live.status !== "string" ||
+      !isRecord(value.history) || typeof value.history.available !== "boolean" || !nullableString(value.history.reason) ||
+      !Array.isArray(value.history.items) || !value.history.items.every(item => isRecord(item) &&
+        ["issueKey", "testResult", "fixStatus", "validationStatus", "pullRequestStatus"].every(key => typeof item[key] === "string") &&
+        nullableString(item.severity) && nullableString(item.qualityGate) && nullableString(item.pullRequestUrl) &&
+        (item.filesChanged === null || (Array.isArray(item.filesChanged) && item.filesChanged.every(file => typeof file === "string")))) ||
+      !isRecord(value.recovery) || !nullableString(value.recovery.previousStatus) || !nullableString(value.recovery.previousWorkflowId) ||
+      typeof value.recovery.humanInterventionRequired !== "boolean" || !nullableString(value.recovery.humanInterventionReason) ||
+      !Array.isArray(value.recovery.events) || !value.recovery.events.every(item => isRecord(item) &&
+        nullableString(item.timestamp) && typeof item.event === "string" && typeof item.detail === "string") ||
+      !(value.recovery.retryAttempts === null || (isRecord(value.recovery.retryAttempts) &&
+        Object.values(value.recovery.retryAttempts).every(n => typeof n === "number" && Number.isFinite(n)))) ||
+      !isRecord(value.safety) || !["defaultBranchProtection", "autoMerge", "qualityGateEnforcement", "secretRedaction"]
+        .every(key => typeof (value.safety as Record<string, unknown>)[key] === "string")) {
+    throw new Error("Dashboard snapshot has an invalid structure.");
+  }
+  return value as unknown as DashboardSnapshot;
 }
 
 async function loadWorkflowStates(paths: RedlinePaths): Promise<{
@@ -201,7 +308,7 @@ async function loadWorkflowStates(paths: RedlinePaths): Promise<{
   const states: WorkflowState[] = [];
   const malformed: string[] = [];
   for (const name of names) {
-    if (!name.endsWith(".json") || name.endsWith("-scan.json") || name.endsWith("-fix.json") || name === "active.json") {
+    if (!name.endsWith(".json") || name.endsWith("-scan.json") || name.endsWith("-fix.json") || name.endsWith("-proposal.json") || name === "active.json") {
       continue;
     }
     try {
@@ -251,6 +358,17 @@ async function loadFixArtifacts(paths: RedlinePaths): Promise<LoadedFix[]> {
   return reports;
 }
 
+async function loadProposalArtifacts(paths: RedlinePaths): Promise<ProposalReport[]> {
+  const reports: ProposalReport[] = [];
+  for (const name of await listDir(paths.workflows)) {
+    if (!name.endsWith("-proposal.json")) continue;
+    const loaded = await readJson(join(paths.workflows, name));
+    const report = loaded ? asProposalReport(loaded.value) : null;
+    if (report) reports.push(report);
+  }
+  return reports;
+}
+
 async function loadRecoveryEvents(paths: RedlinePaths): Promise<DashboardRecoveryEvent[]> {
   const names = await listDir(paths.runs);
   const events: DashboardRecoveryEvent[] = [];
@@ -278,14 +396,14 @@ async function loadRecoveryEvents(paths: RedlinePaths): Promise<DashboardRecover
         continue;
       }
       try {
-        const parsed = JSON.parse(line) as Record<string, unknown>;
+        const parsed = redactJsonValue(JSON.parse(line) as unknown) as Record<string, unknown>;
         const event = typeof parsed.event === "string" ? parsed.event : "";
         if (!interesting.has(event)) {
           continue;
         }
         const detail = [parsed.action, parsed.reason, parsed.workflowId, parsed.status]
           .filter((item) => typeof item === "string" && item.length > 0)
-          .join(" · ");
+          .join(" ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â· ");
         events.push({
           timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : null,
           event,
@@ -354,7 +472,7 @@ function historyFrom(
   scan: ScanReport | null,
   states: readonly WorkflowState[],
   fixes: readonly LoadedFix[],
-  proposal: ProposalReport | null,
+  proposals: readonly ProposalReport[],
   current: WorkflowState | null,
   evidenceFix: FixAttemptReport | null,
 ): DashboardHistoryItem[] {
@@ -366,20 +484,37 @@ function historyFrom(
     ...issues.keys(),
     ...states.map((state) => state.issueKey).filter((key): key is string => Boolean(key)),
     ...fixes.map((fix) => fix.report.issueKey).filter((key): key is string => Boolean(key)),
-    ...(proposal?.issueKey ? [proposal.issueKey] : []),
+    ...proposals.map((report) => report.issueKey).filter((key): key is string => Boolean(key)),
   ]);
   return [...keys].map((issueKey) => {
     const issue = issues.get(issueKey);
     const state = states.find((item) => item.issueKey === issueKey);
     const fix = fixForIssue(issueKey, current, fixes, states, evidenceFix);
-    const matchingProposal = proposal?.issueKey === issueKey ? proposal : null;
+    const matchingProposal = proposals.find((report) =>
+      report.issueKey === issueKey && (!state?.commitSha || report.commitSha === state.commitSha)) ?? null;
+    const validationStatus = !matchingProposal || matchingProposal.mocked
+      ? "Unavailable"
+      : matchingProposal.analysisId && matchingProposal.qualityGate === "OK" &&
+          matchingProposal.issueResolved === true && matchingProposal.testsPassed === true &&
+          Array.isArray(matchingProposal.newBlockingIssues) && matchingProposal.newBlockingIssues.length === 0
+        ? "Passed"
+        : matchingProposal.testsPassed === false ||
+            (matchingProposal.analysisId && (matchingProposal.qualityGate === "ERROR" || matchingProposal.issueResolved === false ||
+              (Array.isArray(matchingProposal.newBlockingIssues) && matchingProposal.newBlockingIssues.length > 0)))
+          ? "Failed" : "Not established";
     return {
       issueKey,
       severity: issue?.severity ?? null,
-      filesChanged: fix ? fix.changedFiles : null,
+      filesChanged: Array.isArray(fix?.changedFiles) && fix.changedFiles.every(file => typeof file === "string")
+        ? fix.changedFiles : null,
       testResult: testResultLabel(matchingProposal?.testsPassed ?? fix?.testPassed ?? null),
       qualityGate: matchingProposal?.qualityGate ?? null,
       pullRequestUrl: matchingProposal?.pullRequestUrl ?? state?.pullRequestUrl ?? null,
+      fixStatus: fix?.status ?? state?.fixStatus ?? "Unavailable",
+      validationStatus,
+      pullRequestStatus: matchingProposal && !matchingProposal.mocked && matchingProposal.pullRequestUrl
+        ? matchingProposal.pullRequestCreated ? "Created" : "Reused"
+        : "No recorded creation",
     };
   });
 }
@@ -394,6 +529,7 @@ export async function loadDashboardSnapshot(options: {
   const workflows = await loadWorkflowStates(paths);
   const scanArtifacts = await loadScanArtifacts(paths);
   const fixArtifacts = await loadFixArtifacts(paths);
+  const proposalArtifacts = await loadProposalArtifacts(paths);
   const evidenceScan = asScanReport((await readJson(join(paths.evidence, "phase-2b-scan-report.json")))?.value);
   const evidenceFix = asFixReport((await readJson(join(paths.evidence, "phase-2c-fix-report.json")))?.value);
   const evidenceProposal = asProposalReport((await readJson(join(paths.evidence, "phase-2d-proposal-report.json")))?.value);
@@ -410,6 +546,10 @@ export async function loadDashboardSnapshot(options: {
   }
 
   const fixes = [...fixArtifacts];
+  if (evidenceFix && !fixes.some((item) =>
+    item.report.workflowId === evidenceFix.workflowId && item.report.issueKey === evidenceFix.issueKey)) {
+    fixes.push({ workflowId: evidenceFix.workflowId ?? "evidence-fix", report: evidenceFix });
+  }
 
   const current = decision.state ?? workflows.states[0] ?? null;
   const previous = workflows.states.find((state) => state.workflowId !== current?.workflowId) ?? null;
@@ -419,7 +559,7 @@ export async function loadDashboardSnapshot(options: {
   const fixDataPresent =
     fixes.length > 0 || workflows.states.some((state) => state.fixStatus !== null);
   const proposalDataPresent =
-    evidenceProposal !== null || workflows.states.some((state) => state.proposalStatus !== null);
+    proposalArtifacts.length > 0 || evidenceProposal !== null || workflows.states.some((state) => state.proposalStatus !== null);
 
   const attemptedFixKeys = new Set<string>();
   for (const fix of fixes) {
@@ -443,46 +583,35 @@ export async function loadDashboardSnapshot(options: {
       completedFixKeys.add(state.issueKey ?? state.workflowId);
     }
   }
-  const succeededValidationIds = new Set(
-    workflows.states.filter((state) => state.proposalStatus === "succeeded").map((state) => state.workflowId),
-  );
-  const failedValidationIds = new Set(
-    workflows.states
-      .filter((state) => state.proposalStatus === "failed" || state.proposalStatus === "rejected")
-      .map((state) => state.workflowId),
-  );
-  if (evidenceProposal?.status === "succeeded") {
-    succeededValidationIds.add(evidenceProposal.issueKey ?? "evidence-proposal");
-  }
-  if (evidenceProposal?.status === "failed" || evidenceProposal?.status === "rejected") {
-    failedValidationIds.add(evidenceProposal.issueKey ?? "evidence-proposal");
-  }
-
+  // Workflow completion can include skipped work or a failed proposal before
+  // validation. Count only recorded validation outcomes.
+  const succeededValidationIds = new Set<string>();
+  const failedValidationIds = new Set<string>();
   const pullRequestUrls = new Set<string>();
-  for (const state of workflows.states) {
-    if (state.pullRequestUrl) {
-      pullRequestUrls.add(state.pullRequestUrl);
+  const reports = [...proposalArtifacts, ...(evidenceProposal ? [evidenceProposal] : [])];
+  for (const report of reports) {
+    if (report.mocked !== false) continue;
+    const key = report.commitSha ?? report.issueKey ?? "evidence-proposal";
+    if (report.analysisId && report.qualityGate === "OK" &&
+        report.issueResolved === true && report.testsPassed === true &&
+        Array.isArray(report.newBlockingIssues) && report.newBlockingIssues.length === 0) {
+      succeededValidationIds.add(key);
+    } else if (report.testsPassed === false ||
+        (report.analysisId && (report.qualityGate === "ERROR" ||
+          report.issueResolved === false ||
+          (Array.isArray(report.newBlockingIssues) && report.newBlockingIssues.length > 0)))) {
+      failedValidationIds.add(key);
+    }
+    if (report.pullRequestCreated && report.pullRequestUrl) {
+      pullRequestUrls.add(report.pullRequestUrl);
     }
   }
-  if (evidenceProposal?.pullRequestUrl) {
-    pullRequestUrls.add(evidenceProposal.pullRequestUrl);
-  }
 
-  const historyItems = historyFrom(latestScan, workflows.states, fixes, evidenceProposal, current, evidenceFix);
+  const historyItems = historyFrom(latestScan, workflows.states, fixes,
+    [...proposalArtifacts, ...(evidenceProposal ? [evidenceProposal] : [])], current, evidenceFix);
   const historyAvailable = latestScan !== null || historyItems.length > 0 || scanDataPresent;
   const recoveryEvents = await loadRecoveryEvents(paths);
   const branchSource = evidenceProposal ?? evidenceFix;
-  const secretProbe = redactSecrets(
-    JSON.stringify({
-      current,
-      evidenceProposal,
-      recoveryEvents,
-    }),
-  );
-  const secretClean = !/gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_-]{20,}|sk-ant-|sqp_[A-Za-z0-9]{8,}/.test(
-    secretProbe,
-  );
-
   const snapshot: DashboardSnapshot = {
     generatedAt: new Date().toISOString(),
     refreshMs: options.refreshMs,
@@ -556,9 +685,9 @@ export async function loadDashboardSnapshot(options: {
             ? "Not evaluated: no eligible issue"
             : "Unavailable"
         : "Unavailable",
-      secretRedaction: secretClean ? "Active" : "Failed",
+      secretRedaction: "Best-effort filtering; review required",
     },
   };
 
-  return redactSnapshot(snapshot);
+  return validateSnapshot(displaySafe(redactJsonValue(snapshot)));
 }

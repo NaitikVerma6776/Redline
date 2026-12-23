@@ -18,7 +18,7 @@ import {
   type AgentWorkflowStreamEvent,
 } from "@future-agi/omega-core";
 import { createCheckpointSaver } from "../checkpoint-file.js";
-import { appendRunLog } from "../log.js";
+import { appendRunLog, serializeRedactedJson } from "../log.js";
 
 export interface ProbePaths {
   readonly dir: string;
@@ -39,8 +39,8 @@ export function probePaths(dir: string): ProbePaths {
 }
 
 async function recordEffect(filePath: string, effect: Record<string, unknown>): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
-  await appendFile(filePath, `${JSON.stringify({ at: new Date().toISOString(), ...effect })}\n`, "utf8");
+  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
+  await appendFile(filePath, serializeRedactedJson({ at: new Date().toISOString(), ...effect }, 0) + "\n", { encoding: "utf8", mode: 0o600 });
 }
 
 export function buildProbeWorkflow(paths: ProbePaths, hangDuringInvestigate: boolean) {

@@ -1,6 +1,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig } from "../config.js";
+import { serializeRedactedJson } from "../log.js";
 import { redlinePaths } from "../paths.js";
 import type { ScanReport } from "../scan/types.js";
 import { startShift } from "./engine.js";
@@ -14,8 +15,9 @@ const runtimeRoot = root;
 const effects = join(runtimeRoot, "effects.jsonl");
 
 async function record(step: string): Promise<void> {
-  await mkdir(runtimeRoot, { recursive: true });
-  await appendFile(effects, `${JSON.stringify({ step, at: new Date().toISOString() })}\n`, "utf8");
+  await mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
+  await appendFile(effects, serializeRedactedJson({ step, at: new Date().toISOString() }, 0) + "\n",
+    { encoding: "utf8", mode: 0o600 });
 }
 
 const scan: ScanReport = {
@@ -59,6 +61,9 @@ await startShift(
   },
   "shift-child",
   {
+    async findOpenPullRequest() {
+      return undefined;
+    },
     async scan() {
       await record("scan");
       return scan;

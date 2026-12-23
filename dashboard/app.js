@@ -5,6 +5,9 @@ const recoveryEl = document.getElementById("recovery");
 const recoveryEventsEl = document.getElementById("recovery-events");
 const safetyEl = document.getElementById("safety");
 const refreshLabel = document.getElementById("refresh-label");
+const demoBanner = document.getElementById("demo-banner");
+const demoMode = new URLSearchParams(window.location.search).get("demo") === "1";
+demoBanner.hidden = !demoMode;
 
 function metricText(metric) {
   return metric?.available ? String(metric.value) : "Unavailable";
@@ -71,16 +74,19 @@ function renderHistory(snapshot) {
     return;
   }
   const table = document.createElement("table");
-  table.innerHTML = "<thead><tr><th>Issue</th><th>Severity</th><th>Files changed</th><th>Tests</th><th>Quality gate</th><th>Pull request</th></tr></thead>";
+  table.innerHTML = "<thead><tr><th>Issue</th><th>Severity</th><th>Fix</th><th>Files changed</th><th>Tests</th><th>Validation</th><th>Quality gate</th><th>PR outcome</th><th>Pull request</th></tr></thead>";
   const body = document.createElement("tbody");
   for (const item of snapshot.history.items) {
     const tr = document.createElement("tr");
     const cells = [
       item.issueKey,
       text(item.severity),
+      text(item.fixStatus),
       Array.isArray(item.filesChanged) ? item.filesChanged.join(", ") || "None" : "Unavailable",
       item.testResult,
+      text(item.validationStatus),
       text(item.qualityGate),
+      text(item.pullRequestStatus),
       text(item.pullRequestUrl),
     ];
     for (const cell of cells) {
@@ -140,7 +146,8 @@ function renderSafety(snapshot) {
 }
 
 async function refresh() {
-  const response = await fetch("/api/snapshot", { cache: "no-store" });
+  const endpoint = demoMode ? "/api/snapshot?demo=1" : "/api/snapshot";
+  const response = await fetch(endpoint, { cache: "no-store" });
   if (!response.ok) {
     throw new Error(`Snapshot request failed with ${response.status}`);
   }

@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSavedCheckpoint } from "../checkpoint-file.js";
 import { appendRunLog } from "../log.js";
+import { spawnOwnedProcess } from "../adapters/owned-process.js";
 import { probePaths, resumeProbe } from "./probe-workflow.js";
 
 async function readEffects(filePath: string): Promise<Array<{ step: string }>> {
@@ -38,24 +38,35 @@ async function waitForStep(filePath: string, step: string, timeoutMs: number): P
 export async function runCrashDrill(dir: string) {
   const paths = probePaths(dir);
   const childScript = fileURLToPath(new URL("./crash-child.ts", import.meta.url));
-  const child = spawn(process.execPath, ["--import", "tsx", childScript, dir], {
-    stdio: "ignore",
+  const child = await spawnOwnedProcess(process.execPath, ["--import", "tsx", childScript, dir], {
     cwd: process.cwd(),
   });
 
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once("exit", (code, signal) => resolve({ code, signal }));
-  });
-
-  await waitForStep(paths.effects, "investigate", 20_000);
-  child.kill("SIGKILL");
-  const exit = await exited;
-  await appendRunLog(paths.log, {
-    event: "process_exit",
-    reason: "killed",
-    code: exit.code,
-    signal: exit.signal,
-  });
+  let exit: { code: number | null; signal: NodeJS.Signals | null } = { code: null, signal: "SIGKILL" };
+  let primaryError: unknown;
+  try {
+    await waitForStep(paths.effects, "investigate", 20_000);
+    await child.close();
+    exit = { code: await child.exit, signal: "SIGKILL" };
+    await appendRunLog(paths.log, {
+      event: "process_exit",
+      reason: "owned-process-cleanup",
+      code: exit.code,
+      signal: exit.signal,
+    });
+  } catch (error) {
+    primaryError = error;
+    throw error;
+  } finally {
+    try {
+      await child.close();
+    } catch (cleanupError) {
+      if (primaryError) {
+        throw new Error(`${primaryError instanceof Error ? primaryError.message : "Crash drill failed."}; owned child cleanup also failed: ${cleanupError instanceof Error ? cleanupError.message : "unknown cleanup error"}`);
+      }
+      throw cleanupError;
+    }
+  }
 
   const saved = await readSavedCheckpoint(paths.checkpoint);
   const before = await readEffects(paths.effects);
@@ -75,8 +86,18 @@ export async function runCrashDrill(dir: string) {
 }
 
 async function main(): Promise<void> {
-  const dir = await mkdtemp(join(tmpdir(), "nightwatch-crash-"));
-  const result = await runCrashDrill(dir);
+  let dir: string | undefined;
+  let result: Awaited<ReturnType<typeof runCrashDrill>>;
+  try {
+    dir = await mkdtemp(join(tmpdir(), "nightwatch-crash-"));
+    result = await runCrashDrill(dir);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "unknown crash-drill error";
+    console.error(`crash drill failed: ${message}`);
+    if (dir) console.error(`evidence directory retained: ${dir}`);
+    process.exitCode = 1;
+    return;
+  }
   console.log(`killed: code=${result.exit.code} signal=${result.exit.signal}`);
   console.log(
     `checkpoint: completed [${result.checkpoint.completedNodeIds.join(", ")}] next [${result.checkpoint.nextNodeIds.join(", ")}]`,

@@ -1,7 +1,15 @@
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { currentBranch, currentSha } from "../adapters/git.js";
-import { runCommand } from "../adapters/process.js";
+import { access, readFile } from "node:fs/promises";
+import { writePrivateAtomic } from "../private-file.js";
+import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
+import {
+  currentBranch,
+  currentSha,
+  type IgnoredFileSnapshot,
+  type IgnoredFileSnapshotEntry,
+} from "../adapters/git.js";
+import { gitSubprocessEnvironment, runCommand } from "../adapters/process.js";
+import { redactSecrets, serializePrivateState } from "../log.js";
 
 export interface WorktreeOwner {
   readonly workflowId: string;
@@ -13,6 +21,7 @@ export interface WorktreeOwner {
   readonly lastAttemptId: string | null;
   readonly lastEvidenceDir: string | null;
   readonly trackedProcesses: readonly TrackedProcessRecord[];
+  readonly ignoredFilesBefore: IgnoredFileSnapshot | null;
 }
 
 export interface TrackedProcessRecord {
@@ -36,13 +45,23 @@ export function sanitizePathId(value: string): string {
   return sanitized;
 }
 
+export function stableIssueId(issueKey: string): string {
+  const readable = sanitizePathId(issueKey).slice(0, 40);
+  const digest = createHash("sha256").update(issueKey).digest("hex").slice(0, 12);
+  return `${readable}-${digest}`;
+}
+
+export function issueFixBranch(issueKey: string): string {
+  return `redline/fix-${stableIssueId(issueKey)}`;
+}
+
 export function worktreeLocation(worktreeRoot: string, workflowId: string, issueKey: string): WorktreeLocation {
-  const workflowDir = join(worktreeRoot, sanitizePathId(workflowId));
-  const name = `redline-fix-${sanitizePathId(issueKey)}`;
+  const workflowDir = join(worktreeRoot, stableIssueId(issueKey));
+  const name = "redline-fix";
   return {
     workflowId,
     issueKey,
-    branch: `redline/fix-${sanitizePathId(workflowId)}-${sanitizePathId(issueKey)}`,
+    branch: issueFixBranch(issueKey),
     worktreePath: join(workflowDir, name),
     ownerPath: join(workflowDir, `${name}.owner.json`),
   };
@@ -51,6 +70,39 @@ export function worktreeLocation(worktreeRoot: string, workflowId: string, issue
 export function normalizeFsPath(value: string): string {
   const resolved = resolve(value).replace(/\\/g, "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function parseIgnoredFileSnapshot(value: unknown): IgnoredFileSnapshot | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const parsed = Object.create(null) as Record<string, IgnoredFileSnapshotEntry>;
+  for (const [file, entry] of Object.entries(value)) {
+    if (
+      !file ||
+      file.startsWith("/") ||
+      /^[A-Za-z]:/.test(file) ||
+      file.split(/[\\/]/).includes("..") ||
+      typeof entry !== "object" ||
+      entry === null ||
+      !("sha256" in entry) ||
+      typeof entry.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(entry.sha256) ||
+      !("lines" in entry) ||
+      typeof entry.lines !== "number" ||
+      !Number.isSafeInteger(entry.lines) ||
+      entry.lines < 0 ||
+      !("mode" in entry) ||
+      typeof entry.mode !== "number" ||
+      !Number.isSafeInteger(entry.mode) ||
+      entry.mode < 0 ||
+      entry.mode > 0o777
+    ) {
+      return null;
+    }
+    parsed[file] = { sha256: entry.sha256, lines: entry.lines, mode: entry.mode };
+  }
+  return parsed;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -63,9 +115,12 @@ async function exists(path: string): Promise<boolean> {
 }
 
 async function git(repo: string, args: readonly string[]): Promise<string> {
-  const result = await runCommand("git", ["-C", repo, ...args], { timeoutMs: 30_000 });
+  const result = await runCommand("git", ["-C", repo, ...args], {
+    env: gitSubprocessEnvironment(),
+    timeoutMs: 30_000,
+  });
   if (result.exitCode !== 0) {
-    throw new Error(result.stderr.trim() || result.stdout.trim() || `git ${args.join(" ")} failed`);
+    throw new Error(redactSecrets(result.stderr.trim() || result.stdout.trim() || `git ${args.join(" ")} failed`));
   }
   return result.stdout.trim();
 }
@@ -83,6 +138,13 @@ export async function readWorktreeOwner(ownerPath: string): Promise<WorktreeOwne
     ) {
       return null;
     }
+    const hasIgnoredFilesBefore = Object.prototype.hasOwnProperty.call(parsed, "ignoredFilesBefore");
+    const ignoredFilesBefore = parsed.ignoredFilesBefore === null
+      ? null
+      : parseIgnoredFileSnapshot(parsed.ignoredFilesBefore);
+    if (hasIgnoredFilesBefore && parsed.ignoredFilesBefore !== null && ignoredFilesBefore === null) {
+      return null;
+    }
     return {
       workflowId: parsed.workflowId,
       issueKey: parsed.issueKey,
@@ -98,6 +160,7 @@ export async function readWorktreeOwner(ownerPath: string): Promise<WorktreeOwne
               Boolean(item) && typeof item.pid === "number" && typeof item.startedAt === "string",
           )
         : [],
+      ignoredFilesBefore: hasIgnoredFilesBefore ? ignoredFilesBefore : null,
     };
   } catch {
     return null;
@@ -105,8 +168,8 @@ export async function readWorktreeOwner(ownerPath: string): Promise<WorktreeOwne
 }
 
 export async function writeWorktreeOwner(ownerPath: string, owner: WorktreeOwner): Promise<void> {
-  await mkdir(dirname(ownerPath), { recursive: true });
-  await writeFile(ownerPath, `${JSON.stringify(owner, null, 2)}\n`, "utf8");
+  const serialized = serializePrivateState(owner);
+  await writePrivateAtomic(ownerPath, serialized + "\n");
 }
 
 export async function assertOwnedWorktree(options: {
@@ -116,8 +179,8 @@ export async function assertOwnedWorktree(options: {
   readonly defaultBranch: string;
 }): Promise<void> {
   const { location, owner } = options;
-  if (owner.workflowId !== location.workflowId || owner.issueKey !== location.issueKey) {
-    throw new Error("Refusing to adopt a worktree owned by another workflow or issue.");
+  if (owner.issueKey !== location.issueKey) {
+    throw new Error("Refusing to adopt a worktree owned by another issue.");
   }
   if (normalizeFsPath(owner.worktreePath) !== normalizeFsPath(location.worktreePath)) {
     throw new Error("Refusing to adopt a worktree whose recorded path does not match.");

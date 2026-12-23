@@ -1,3 +1,4 @@
+import { pushIsolatedBranch } from "../src/adapters/git.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,9 +6,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   type GitHubPullRequest,
+  type GitHubPullRequestCreation,
   type GitHubWriteAccess,
 } from "../src/adapters/github.js";
 import { currentSha } from "../src/adapters/git.js";
+import { worktreeFingerprint } from "../src/adapters/worktree-fingerprint.js";
 import { runCommand } from "../src/adapters/process.js";
 import type { SonarAnalysis, SonarIssue, SonarQualityGate } from "../src/adapters/sonar.js";
 import { SonarClient } from "../src/adapters/sonar.js";
@@ -16,8 +19,9 @@ import { loadConfig, NIGHTSHIFT_SONAR_PROJECT_KEY } from "../src/config.js";
 import type { TirionFixRunner } from "../src/fix/tirion-runner.js";
 import { runFixEngine, type FixAttemptReport } from "../src/fix/engine.js";
 import { parseTirionJsonl, summarizeToolEvidence } from "../src/fix/tools.js";
-import { worktreeLocation } from "../src/fix/worktree-owner.js";
+import { issueFixBranch, worktreeLocation } from "../src/fix/worktree-owner.js";
 import { redlinePaths } from "../src/paths.js";
+import { acquireLock, releaseLock } from "../src/workflow/lock.js";
 import {
   runProposalEngine,
   type ProposalGitHub,
@@ -50,7 +54,10 @@ interface Fixture {
 interface TestSonarOptions {
   readonly gate?: string;
   readonly revision?: string;
+  readonly analysisKey?: string;
   readonly unresolved?: boolean;
+  readonly changeAnalysisAfterIssues?: boolean;
+  readonly olderMatchingAnalysis?: boolean;
 }
 
 function fixtureConfig() {
@@ -110,7 +117,15 @@ async function createFixture(workflowId: string, createManualWorktree = false): 
   await writeFile(
     join(repo, "package.json"),
     JSON.stringify(
-      { name: "redline-e2e-fixture", private: true, type: "module", scripts: { test: "node src/max.test.js" } },
+      {
+        name: "redline-e2e-fixture",
+        private: true,
+        type: "module",
+        scripts: {
+          test: "node src/max.test.js",
+          "test:offline": "node src/max.test.js",
+        },
+      },
       null,
       2,
     ) + "\n",
@@ -119,9 +134,10 @@ async function createFixture(workflowId: string, createManualWorktree = false): 
   await runCommand("git", ["-C", repo, "add", "."]);
   const initialCommit = await runCommand("git", ["-C", repo, "commit", "-m", "Create deterministic defect fixture"]);
   assert.equal(initialCommit.exitCode, 0, initialCommit.stderr);
+  await runCommand("git", ["-C", repo, "remote", "add", "origin", "."]);
 
   const baseSha = await currentSha(repo);
-  const branch = `redline/fix-${workflowId}-${SYNTHETIC_ISSUE_KEY}`;
+  const branch = issueFixBranch(SYNTHETIC_ISSUE_KEY);
   const worktree = join(root, "manual-worktree");
   if (createManualWorktree) {
     const added = await runCommand("git", ["-C", repo, "worktree", "add", "-b", branch, worktree, "main"]);
@@ -255,10 +271,16 @@ function fixtureSonar(
       const revision = options.revision ?? (await currentSha(worktree));
       state.analysisRevision = revision;
       const analysis: SonarAnalysis = {
-        key: "fixture-post-fix-analysis",
+        key: options.analysisKey ?? "fixture-post-fix-analysis",
         date: new Date().toISOString(),
         revision,
       };
+      if (options.changeAnalysisAfterIssues && state.openIssueSearchCalls > 0) {
+        return [{ ...analysis, key: "fixture-new-analysis", revision: "different-revision" }];
+      }
+      if (options.olderMatchingAnalysis) {
+        return [{ ...analysis, key: "fixture-newer-analysis", revision: "different-revision" }, analysis];
+      }
       return [analysis];
     },
     async qualityGate(_projectKey, scope) {
@@ -293,10 +315,13 @@ function guardedGitHub(options: { readonly allowPullRequestCreation: boolean }):
     async verifyWriteAccess(): Promise<GitHubWriteAccess> {
       return { writable: true, permission: "fixture-only" };
     },
+    async getCommitChecks() {
+      throw new Error("The guarded fixture has no trusted commit-check source.");
+    },
     async findOpenPullRequest(): Promise<GitHubPullRequest | undefined> {
       return undefined;
     },
-    async createPullRequest(): Promise<GitHubPullRequest> {
+    async createPullRequest(): Promise<GitHubPullRequestCreation> {
       state.createAttempts += 1;
       if (!options.allowPullRequestCreation) {
         throw new Error("PR creation disabled by the test-only GitHub guard.");
@@ -304,11 +329,14 @@ function guardedGitHub(options: { readonly allowPullRequestCreation: boolean }):
       state.created += 1;
       throw new Error("The E2E test must never fabricate a GitHub pull request.");
     },
+    async closePullRequest(): Promise<void> {
+      throw new Error("The E2E test must never close a GitHub pull request.");
+    },
   };
   return { adapter, state };
 }
 
-function successfulFixReport(fixture: Fixture): FixAttemptReport {
+async function successfulFixReport(fixture: Fixture): Promise<FixAttemptReport> {
   return {
     started: true,
     status: "succeeded",
@@ -316,6 +344,8 @@ function successfulFixReport(fixture: Fixture): FixAttemptReport {
     issueKey: SYNTHETIC_ISSUE_KEY,
     branch: fixture.branch,
     worktreePath: fixture.worktree,
+    baseSha: fixture.baseSha,
+    worktreeFingerprint: await worktreeFingerprint(fixture.worktree),
     changedFiles: ["src/max.js"],
     testPassed: true,
     toolCalls: 2,
@@ -349,10 +379,10 @@ async function runProposalScenario(options: {
     repoPath: fixture.repo,
     defaultBranch: "main",
     scan: scanResult.report,
-    fix: successfulFixReport(fixture),
+    fix: await successfulFixReport(fixture),
     github: github.adapter,
     sonar,
-    publishBranch: async () => undefined,
+    publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
     pollAttempts: 2,
     pollIntervalMs: 0,
     pollTimeoutMs: 50,
@@ -381,6 +411,7 @@ test("test-only end-to-end fixture discovers, fixes, validates exact revision, a
     assert.ok(discovered.requests.every((request) => request.startsWith("redline-fixture.invalid/")));
 
     const paths = redlinePaths(join(fixture.root, "runtime"));
+    await acquireLock(paths.locks, `issue-${SYNTHETIC_ISSUE_KEY}`, workflowId);
     const scanPath = await writeScanReport(paths, discovered.report);
     const savedScan = JSON.parse(await readFile(scanPath, "utf8")) as ScanReport;
     assert.equal(savedScan.issues[0]?.key, SYNTHETIC_ISSUE_KEY);
@@ -455,6 +486,7 @@ test("test-only end-to-end fixture discovers, fixes, validates exact revision, a
       publishBranch: async (worktreePath, branch) => {
         assert.equal(worktreePath, fix.worktreePath);
         assert.equal(branch, fix.branch);
+        await pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" });
       },
       pollAttempts: 2,
       pollIntervalMs: 0,
@@ -484,6 +516,7 @@ test("test-only end-to-end fixture discovers, fixes, validates exact revision, a
     ) as Awaited<ReturnType<typeof runProposalEngine>>;
     assert.equal(proposalEvidence.pullRequestCreated, false);
     assert.equal(proposalEvidence.pullRequestUrl, null);
+    await releaseLock(paths.locks, `issue-${SYNTHETIC_ISSUE_KEY}`, workflowId);
   } finally {
     await removeFixture(fixture);
   }
@@ -500,10 +533,10 @@ test("failing fixture tests prevent proposal and PR creation", async () => {
       repoPath: fixture.repo,
       defaultBranch: "main",
       scan,
-      fix: successfulFixReport(fixture),
+      fix: await successfulFixReport(fixture),
       github: github.adapter,
       sonar: fixtureSonar(fixture.worktree),
-      publishBranch: async () => undefined,
+      publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
       mocked: true,
     });
 
@@ -530,10 +563,10 @@ test("failed fixture quality gate prevents proposal and PR creation", async () =
       repoPath: fixture.repo,
       defaultBranch: "main",
       scan,
-      fix: successfulFixReport(fixture),
+      fix: await successfulFixReport(fixture),
       github: github.adapter,
       sonar,
-      publishBranch: async () => undefined,
+      publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
       mocked: true,
     });
 
@@ -559,10 +592,10 @@ test("mismatched fixture analysis revision is rejected before gate or PR creatio
       repoPath: fixture.repo,
       defaultBranch: "main",
       scan,
-      fix: successfulFixReport(fixture),
+      fix: await successfulFixReport(fixture),
       github: github.adapter,
       sonar,
-      publishBranch: async () => undefined,
+      publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
       pollAttempts: 2,
       pollIntervalMs: 0,
       pollTimeoutMs: 50,
@@ -573,6 +606,39 @@ test("mismatched fixture analysis revision is rejected before gate or PR creatio
     assert.equal(report.status, "failed");
     assert.match(report.reason, /SonarQube analysis timed out/);
     assert.notEqual(sonar.state.analysisRevision, await currentSha(fixture.worktree));
+    assert.equal(sonar.state.gateCalls, 0);
+    assert.equal(github.state.createAttempts, 0);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+test("missing fixture analysis key is rejected before gate or PR creation", async () => {
+  const fixture = await createFixture("failure-missing-analysis-key", true);
+  try {
+    const config = fixtureConfig();
+    const scan = (await discoverSyntheticFixtureIssue(config)).report;
+    await writeFile(join(fixture.worktree, "src", "max.js"), FIXED_SOURCE, "utf8");
+    const paths = redlinePaths(join(fixture.root, "runtime"));
+    const sonar = fixtureSonar(fixture.worktree, { analysisKey: "" });
+    const github = guardedGitHub({ allowPullRequestCreation: false });
+    const report = await runProposalEngine(config, paths, {
+      repoPath: fixture.repo,
+      defaultBranch: "main",
+      scan,
+      fix: await successfulFixReport(fixture),
+      github: github.adapter,
+      sonar,
+      publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
+      pollAttempts: 2,
+      pollIntervalMs: 0,
+      pollTimeoutMs: 50,
+      sleep: async () => undefined,
+      mocked: true,
+    });
+
+    assert.equal(report.status, "failed");
+    assert.match(report.reason, /post-fix analysis is missing an analysis ID/);
     assert.equal(sonar.state.gateCalls, 0);
     assert.equal(github.state.createAttempts, 0);
   } finally {
@@ -593,10 +659,10 @@ test("unresolved synthetic issue prevents proposal and PR creation", async () =>
       repoPath: fixture.repo,
       defaultBranch: "main",
       scan,
-      fix: successfulFixReport(fixture),
+      fix: await successfulFixReport(fixture),
       github: github.adapter,
       sonar,
-      publishBranch: async () => undefined,
+      publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
       mocked: true,
     });
 
@@ -616,6 +682,7 @@ test("invalid worktree ownership record rejects the fix before invoking the runn
     const scan = (await discoverSyntheticFixtureIssue(config)).report;
     const paths = redlinePaths(join(fixture.root, "runtime"));
     const workflowId = "invalid-owner-record";
+    await acquireLock(paths.locks, `issue-${SYNTHETIC_ISSUE_KEY}`, workflowId);
     const worktreeRoot = join(fixture.root, "owned-worktrees");
     const location = worktreeLocation(worktreeRoot, workflowId, SYNTHETIC_ISSUE_KEY);
     await mkdir(location.worktreePath, { recursive: true });
@@ -638,6 +705,63 @@ test("invalid worktree ownership record rejects the fix before invoking the runn
     assert.match(report.reason, /unexpected or unowned worktree/);
     assert.equal(runnerCalls, 0);
     assert.equal(await currentSha(fixture.repo), fixture.baseSha);
+    await releaseLock(paths.locks, `issue-${SYNTHETIC_ISSUE_KEY}`, workflowId);
+  } finally {
+    await removeFixture(fixture);
+  }
+});
+
+for (const scenario of [
+  { name: "stale historical analysis", sonar: { olderMatchingAnalysis: true }, reason: /analysis timed out/ },
+  { name: "analysis changes during issue retrieval", sonar: { changeAnalysisAfterIssues: true }, reason: /latest SonarQube branch analysis changed/ },
+  { name: "unknown quality gate", sonar: { gate: "UNKNOWN" }, reason: /Quality gate UNKNOWN/ },
+]) {
+  test(`${scenario.name} blocks PR creation`, async () => {
+    const fixture = await createFixture("validation-regression", true);
+    try {
+      const config = fixtureConfig();
+      const scan = (await discoverSyntheticFixtureIssue(config)).report;
+      await writeFile(join(fixture.worktree, "src", "max.js"), FIXED_SOURCE, "utf8");
+      const sonar = fixtureSonar(fixture.worktree, scenario.sonar);
+      const github = guardedGitHub({ allowPullRequestCreation: false });
+      const report = await runProposalEngine(config, redlinePaths(join(fixture.root, "runtime")), {
+        repoPath: fixture.repo, defaultBranch: "main", scan, fix: await successfulFixReport(fixture),
+        github: github.adapter, sonar, mocked: true, pollAttempts: 2, pollIntervalMs: 0,
+        pollTimeoutMs: 15_000, sleep: async () => undefined,
+        publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
+      });
+      assert.equal(report.status, "failed");
+      assert.match(report.reason, scenario.reason);
+      assert.equal(github.state.createAttempts, 0);
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+}
+
+test("remote fix branch movement during PR lookup blocks creation", async () => {
+  const fixture = await createFixture("validation-branch-movement", true);
+  try {
+    const config = fixtureConfig();
+    const scan = (await discoverSyntheticFixtureIssue(config)).report;
+    await writeFile(join(fixture.worktree, "src", "max.js"), FIXED_SOURCE, "utf8");
+    const github = guardedGitHub({ allowPullRequestCreation: false });
+    const adapter: ProposalGitHub = {
+      ...github.adapter,
+      async findOpenPullRequest() {
+        const moved = await runCommand("git", ["-C", fixture.repo, "update-ref", `refs/heads/${fixture.branch}`, fixture.baseSha]);
+        assert.equal(moved.exitCode, 0, moved.stderr);
+        return undefined;
+      },
+    };
+    const report = await runProposalEngine(config, redlinePaths(join(fixture.root, "runtime")), {
+      repoPath: fixture.repo, defaultBranch: "main", scan, fix: await successfulFixReport(fixture),
+      github: adapter, sonar: fixtureSonar(fixture.worktree), mocked: true,
+      publishBranch: (worktreePath, branch) => pushIsolatedBranch({ worktreePath, branch, defaultBranch: "main" }),
+    });
+    assert.equal(report.status, "failed");
+    assert.match(report.reason, /published fix branch no longer matches/);
+    assert.equal(github.state.createAttempts, 0);
   } finally {
     await removeFixture(fixture);
   }

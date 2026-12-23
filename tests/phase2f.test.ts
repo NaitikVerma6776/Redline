@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { loadDashboardSnapshot } from "../src/dashboard/snapshot.js";
-import { startDashboardServer } from "../src/dashboard/server.js";
+import { dashboardRoot, startDashboardServer } from "../src/dashboard/server.js";
 import { redlinePaths } from "../src/paths.js";
 import {
   createWorkflowState,
@@ -33,6 +34,43 @@ async function writeActive(root: string, patch: Record<string, unknown>): Promis
   await writeWorkflowState(activeWorkflowPath(paths.workflows), state);
 }
 
+async function dashboardBannerForRoute(search: string): Promise<{ hidden: boolean; endpoint: string | undefined }> {
+  const source = await readFile(join(dashboardRoot(), "app.js"), "utf8");
+  const elements = new Map<string, { hidden: boolean; textContent: string }>();
+  const getElement = (id: string) => {
+    let element = elements.get(id);
+    if (!element) {
+      element = { hidden: true, textContent: "" };
+      elements.set(id, element);
+    }
+    return element;
+  };
+  let endpoint: string | undefined;
+  runInNewContext(source, {
+    document: { getElementById: getElement },
+    window: { location: { search } },
+    URLSearchParams,
+    fetch: async (input: string) => {
+      endpoint = input;
+      return { ok: false, status: 503 };
+    },
+    setInterval: () => 1,
+  });
+  return { hidden: getElement("demo-banner").hidden, endpoint };
+}
+
+test("normal dashboard route hides the DEMO banner", async () => {
+  const result = await dashboardBannerForRoute("");
+  assert.equal(result.hidden, true);
+  assert.equal(result.endpoint, "/api/snapshot");
+});
+
+test("demo dashboard route shows the DEMO banner", async () => {
+  const result = await dashboardBannerForRoute("?demo=1");
+  assert.equal(result.hidden, false);
+  assert.equal(result.endpoint, "/api/snapshot?demo=1");
+});
+
 test("dashboard empty state reports unavailable metrics instead of zero", async () => {
   const root = await runtimeRoot();
   const snapshot = await loadDashboardSnapshot({
@@ -50,6 +88,38 @@ test("dashboard empty state reports unavailable metrics instead of zero", async 
   assert.equal(snapshot.safety.defaultBranchProtection, "Unavailable");
 });
 
+test("dashboard demo is labelled synthetic and does not write runtime state", async () => {
+  const root = await runtimeRoot();
+  const server = await startDashboardServer({ paths: redlinePaths(root), port: 0, refreshMs: 5_000, stallMs: 60_000 });
+  try {
+    const demoResponse = await fetch(`http://127.0.0.1:${server.port}/api/snapshot?demo=1`);
+    assert.equal(demoResponse.status, 200);
+    const demo = await demoResponse.json() as {
+      demo: boolean;
+      repository: string;
+      overview: { issuesDiscovered: { value: number }; fixesAttempted: { value: number } };
+      history: { items: Array<{ issueKey: string; fixStatus: string; validationStatus: string; pullRequestStatus: string }> };
+      recovery: { events: Array<{ event: string }> };
+    };
+    assert.equal(demo.demo, true);
+    assert.match(demo.repository, /SYNTHETIC DEMO/);
+    assert.equal(demo.overview.issuesDiscovered.value, 1);
+    assert.equal(demo.overview.fixesAttempted.value, 1);
+    assert.match(demo.history.items[0]?.issueKey ?? "", /^DEMO-/);
+    assert.match(demo.history.items[0]?.fixStatus ?? "", /Simulated/);
+    assert.match(demo.history.items[0]?.validationStatus ?? "", /SIMULATED/);
+    assert.equal(demo.history.items[0]?.pullRequestStatus, "Disabled in demo");
+    assert.equal(demo.recovery.events.some((event) => event.event.startsWith("recovered")), true);
+
+    const normalResponse = await fetch(`http://127.0.0.1:${server.port}/api/snapshot`);
+    const normal = await normalResponse.json() as { demo?: boolean; overview: { workflowStatus: string } };
+    assert.equal(normal.demo, undefined);
+    assert.equal(normal.overview.workflowStatus, "unavailable");
+    assert.deepEqual(await readdir(root), []);
+  } finally {
+    await server.close();
+  }
+});
 test("dashboard loads an active workflow from persisted state", async () => {
   const root = await runtimeRoot();
   await writeActive(root, {
@@ -138,8 +208,40 @@ test("dashboard loads a failed workflow and its error", async () => {
   assert.match(snapshot.live.error ?? "", /Quality gate ERROR/);
   assert.equal(snapshot.overview.validationsFailed.available, true);
   if (snapshot.overview.validationsFailed.available) {
-    assert.equal(snapshot.overview.validationsFailed.value, 1);
+    // A failed workflow alone does not establish that validation ran.
+    assert.equal(snapshot.overview.validationsFailed.value, 0);
   }
+});
+
+test("dashboard counts recorded validation and PR creation independently", async () => {
+  const root = await runtimeRoot();
+  const paths = redlinePaths(root);
+  await mkdir(paths.evidence, { recursive: true });
+  const reportPath = join(paths.evidence, "phase-2d-proposal-report.json");
+  const report = {
+    started: true, status: "failed", issueKey: "issue-1", commitSha: "commit-1",
+    analysisId: "analysis-1", qualityGate: "ERROR", issueResolved: false,
+    testsPassed: true, newBlockingIssues: [], pullRequestCreated: false,
+    pullRequestUrl: null, mocked: false,
+  };
+  await writeFile(reportPath, JSON.stringify(report));
+  let snapshot = await loadDashboardSnapshot({ paths, stallMs: 60_000, refreshMs: 5_000 });
+  assert.deepEqual(snapshot.overview.validationsFailed, { available: true, value: 1 });
+  assert.deepEqual(snapshot.overview.validationsSucceeded, { available: true, value: 0 });
+  await writeFile(reportPath, JSON.stringify({
+    ...report, status: "succeeded", qualityGate: "OK", issueResolved: true,
+    pullRequestUrl: "https://example.com/pull/1", pullRequestCreated: false,
+  }));
+  snapshot = await loadDashboardSnapshot({ paths, stallMs: 60_000, refreshMs: 5_000 });
+  assert.deepEqual(snapshot.overview.validationsSucceeded, { available: true, value: 1 });
+  assert.deepEqual(snapshot.overview.pullRequestsCreated, { available: true, value: 0 });
+  await writeFile(reportPath, JSON.stringify({
+    ...report, status: "succeeded", qualityGate: "OK", issueResolved: true,
+    pullRequestUrl: "https://example.com/pull/1", pullRequestCreated: true, mocked: true,
+  }));
+  snapshot = await loadDashboardSnapshot({ paths, stallMs: 60_000, refreshMs: 5_000 });
+  assert.deepEqual(snapshot.overview.validationsSucceeded, { available: true, value: 0 });
+  assert.deepEqual(snapshot.overview.pullRequestsCreated, { available: true, value: 0 });
 });
 
 test("dashboard treats malformed workflow state as unavailable and requiring attention", async () => {
@@ -176,7 +278,7 @@ test("dashboard snapshot redacts secrets from workflow failures", async () => {
     const serialized = JSON.stringify(snapshot);
     assert.equal(serialized.includes("sonar-secret-value"), false);
     assert.match(snapshot.live.error ?? "", /\[redacted\]/);
-    assert.equal(snapshot.safety.secretRedaction, "Active");
+    assert.equal(snapshot.safety.secretRedaction, "Best-effort filtering; review required");
   } finally {
     if (previous === undefined) {
       delete process.env.SONAR_TOKEN;

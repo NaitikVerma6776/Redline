@@ -6,9 +6,13 @@ coverage/
 .omega/
 data/
 runs/
+evidence/
 *.sqlite
 *.sqlite-journal
 *.log
 .DS_Store
 dashboard/node_modules/
 dashboard/dist/
+
+# Local Tirion diagnostic state
+.nightshift-mcp-test-*/

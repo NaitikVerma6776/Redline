@@ -58,6 +58,22 @@ section {
   margin: 16px 0;
 }
 
+.demo-banner {
+  width: min(1080px, calc(100% - 32px));
+  margin: 12px auto;
+  padding: 14px 18px;
+  border: 2px solid #9b2c2c;
+  border-radius: 10px;
+  background: #fff0e8;
+  color: #702020;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.demo-banner[hidden] {
+  display: none;
+}
 .muted,
 .empty {
   color: #5b6b7c;

@@ -2,7 +2,7 @@
   "name": "nightwatch-ai",
   "version": "0.1.0",
   "private": true,
-  "description": "NightWatch AI: an autonomous open-source maintenance crew that runs on Omega.",
+  "description": "REDLINE: a local prototype for checkpointed maintenance workflows with a simulated demo and fail-closed repair provenance.",
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:offline": "tsx --test --test-concurrency=1 --test-skip-pattern \"^live \" tests/*.test.ts",
+    "test:coverage": "c8 --all --src=src --src=dashboard --include=\"src/**/*.ts\" --include=\"dashboard/**/*.js\" --exclude-after-remap --reporter=lcov --reporter=text npm run test:offline",
     "test:live": "tsx --test --test-concurrency=1 --test-name-pattern \"^live \" tests/*.test.ts",
     "smoke": "tsx src/smoke/minimal-workflow.ts",
     "drill:crash": "tsx src/smoke/crash-drill.ts",
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.10.0",
+    "c8": "^12.0.0",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   }

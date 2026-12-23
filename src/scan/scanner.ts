@@ -6,7 +6,7 @@ import {
   intendedRepository,
   type RedlineConfig,
 } from "../config.js";
-import { redactSecrets } from "../log.js";
+import { redactSecrets, serializeRedactedJson } from "../log.js";
 import type { RedlinePaths } from "../paths.js";
 import {
   dedupeByKey,
@@ -120,6 +120,6 @@ export async function scanProductionProject(
 export async function writeScanReport(paths: RedlinePaths, report: ScanReport): Promise<string> {
   await mkdir(paths.evidence, { recursive: true });
   const filePath = join(paths.evidence, "phase-2b-scan-report.json");
-  await writeFile(filePath, `${redactSecrets(JSON.stringify(report, null, 2))}\n`, "utf8");
+  await writeFile(filePath, `${serializeRedactedJson(report)}\n`, { encoding: "utf8", mode: 0o600 });
   return filePath;
 }

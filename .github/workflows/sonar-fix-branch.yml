@@ -1,0 +1,46 @@
+name: SonarCloud fix branch analysis
+
+on:
+  push:
+    branches:
+      - main
+      - 'redline/fix-*'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify push revision
+        env:
+          PUSH_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PUSH_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Run offline tests with coverage
+        run: npm run test:coverage
+      - name: Validate LCOV
+        run: node scripts/validate-lcov.mjs
+      - name: Analyze pushed revision
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          args: >
+            -Dsonar.projectKey=NaitikVerma6776_nightshift
+            -Dsonar.organization=naitikverma6776
+            -Dsonar.sources=src,dashboard
+            -Dsonar.tests=tests
+            -Dsonar.exclusions=dashboard/node_modules/**,dashboard/dist/**
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300

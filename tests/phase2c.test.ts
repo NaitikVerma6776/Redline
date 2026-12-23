@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { createIsolatedWorktree, currentSha } from "../src/adapters/git.js";
-import { runCommand } from "../src/adapters/process.js";
+import {
+  changedFiles,
+  createIsolatedWorktree,
+  currentSha,
+  diffSize,
+  parseRemoteDefaultBranchOutput,
+  readRemoteDefaultBranch,
+  snapshotIgnoredFiles,
+  verifyRemoteDefaultBranch,
+} from "../src/adapters/git.js";
+import {
+  gitSubprocessEnvironment,
+  runCommand,
+  testSubprocessEnvironment,
+} from "../src/adapters/process.js";
 import { spawnOwnedProcess } from "../src/adapters/owned-process.js";
 import { beginProcessTracking, cleanupOwnedProcesses } from "../src/adapters/process-tree.js";
 import { loadBoundEvidence } from "../src/fix/evidence-identity.js";
@@ -17,7 +30,12 @@ import {
   runRepositoryTests,
 } from "../src/adapters/tests.js";
 import { loadConfig } from "../src/config.js";
-import { assertIssueEligible, runFixEngine } from "../src/fix/engine.js";
+import {
+  assertFixDiffSafe,
+  assertIssueEligible,
+  runFixEngine as runFixEngineWithoutLock,
+  selectEligibleIssue,
+} from "../src/fix/engine.js";
 import { extractTirionError, type TirionFixRunner } from "../src/fix/tirion-runner.js";
 import { parseTirionJsonl, summarizeToolEvidence } from "../src/fix/tools.js";
 import {
@@ -25,6 +43,7 @@ import {
   TIRION_PARENT_TIMEOUT_GRACE_SECONDS,
 } from "../src/fix/tirion-runner.js";
 import { isRetryableFixFailure, isTransientFailure } from "../src/workflow/retry.js";
+import { acquireLock, releaseLock } from "../src/workflow/lock.js";
 import { redlinePaths } from "../src/paths.js";
 import { dedupeByKey, parseAndTriageIssue, sortByPriority } from "../src/scan/parse.js";
 import type { ScanReport, ScannedIssue } from "../src/scan/types.js";
@@ -37,6 +56,8 @@ async function exists(path: string): Promise<boolean> {
     return false;
   }
 }
+
+const NO_IGNORED_FILES = {};
 
 function sonarIssue(overrides: Record<string, unknown> = {}) {
   return {
@@ -115,12 +136,20 @@ async function createFixtureRepo(): Promise<string> {
   );
   await writeFile(
     join(repo, "package.json"),
-    JSON.stringify({ name: "fixture", type: "module", scripts: { test: "node sample.test.js" } }, null, 2),
+    JSON.stringify({
+      name: "fixture",
+      type: "module",
+      scripts: {
+        test: "node sample.test.js",
+        "test:offline": "node sample.test.js",
+      },
+    }, null, 2),
     "utf8",
   );
   await runCommand("git", ["-C", repo, "add", "."]);
   const commit = await runCommand("git", ["-C", repo, "-c", "commit.gpgsign=false", "commit", "-m", "fixture"]);
   assert.equal(commit.exitCode, 0, commit.stderr);
+  await runCommand("git", ["-C", repo, "remote", "add", "origin", "."]);
   return repo;
 }
 
@@ -212,6 +241,25 @@ async function runOnFixture(scanReport: ScanReport, tirion: TirionFixRunner, wor
   return { repo, paths, before, report };
 }
 
+async function runFixEngine(
+  config: Parameters<typeof runFixEngineWithoutLock>[0],
+  paths: Parameters<typeof runFixEngineWithoutLock>[1],
+  scanReport: Parameters<typeof runFixEngineWithoutLock>[2],
+  options: Parameters<typeof runFixEngineWithoutLock>[3],
+) {
+  const issue = selectEligibleIssue(scanReport);
+  if (!issue) {
+    return runFixEngineWithoutLock(config, paths, scanReport, options);
+  }
+  const key = `issue-${issue.key}`;
+  await acquireLock(paths.locks, key, options.workflowId);
+  try {
+    return await runFixEngineWithoutLock(config, paths, scanReport, options);
+  } finally {
+    await releaseLock(paths.locks, key, options.workflowId);
+  }
+}
+
 test("zero eligible issues starts no autonomous fix", async () => {
   const { report, before, repo } = await runOnFixture(scan([]), runner({}));
   assert.equal(report.started, false);
@@ -238,7 +286,13 @@ test("invalid or risky issues are rejected before Tirion starts", async () => {
 });
 
 test("successful fixture fix requires investigation, tool calls, and passing tests", async () => {
-  const { report, repo, before, paths } = await runOnFixture(scan([sonarIssue()]), runner({ edit: true, fix: true }));
+  let suppliedPrompt = "";
+  const fixtureRunner = runner({ edit: true, fix: true });
+  const capturePrompt: TirionFixRunner = async request => {
+    suppliedPrompt = request.prompt;
+    return fixtureRunner(request);
+  };
+  const { report, repo, before, paths } = await runOnFixture(scan([sonarIssue()]), capturePrompt);
   assert.equal(report.status, "succeeded");
   assert.equal(report.issueKey, "AaFixture1");
   assert.ok(report.toolCalls >= 2);
@@ -247,9 +301,9 @@ test("successful fixture fix requires investigation, tool calls, and passing tes
   assert.ok(report.worktreePath);
   const changed = await readFile(join(report.worktreePath ?? "", "sample.js"), "utf8");
   assert.match(changed, /a > b/);
-  const prompt = await readFile(join(report.evidenceDir ?? "", "tirion-prompt.txt"), "utf8");
-  assert.match(prompt, /if \(a > a\)/);
-  assert.match(prompt, /sample.test.js/);
+  assert.match(suppliedPrompt, /if \(a > a\)/);
+  assert.match(suppliedPrompt, /sample.test.js/);
+  assert.equal(await exists(join(report.evidenceDir ?? "", "tirion-prompt.txt")), false);
   const toolEvents = await readFile(join(report.evidenceDir ?? "", "tool-events.json"), "utf8");
   assert.match(toolEvents, /read_slice/);
   assert.match(toolEvents, /apply_patch/);
@@ -259,6 +313,20 @@ test("successful fixture fix requires investigation, tool calls, and passing tes
   assert.match(relevant, /exitCode=0/);
   assert.match(relevant, /timedOut=false/);
   assert.equal(await exists(join(paths.evidence, "phase-2c-fix-report.json")), true);
+});
+
+test("a claimed edit of a different file cannot authorize the actual worktree change", async () => {
+  const base = runner({ edit: true, fix: true });
+  const forged: TirionFixRunner = async request => {
+    const result = await base(request);
+    const events = result.evidence.events.map(event => event.name === "apply_patch"
+      ? { ...event, paths: ["other.js"] } : event);
+    return { ...result, evidence: summarizeToolEvidence(events) };
+  };
+  const { report } = await runOnFixture(scan([sonarIssue()]), forged);
+  assert.equal(report.status, "failed");
+  assert.match(report.reason, /does not match the worktree diff/);
+  assert.equal(report.testPassed, null);
 });
 
 test("a textual claim without tool calls is rejected", async () => {
@@ -311,7 +379,7 @@ test("Tirion timeout after a real edit keeps the worktree and records changed fi
   assert.equal(report.testPassed, true);
   assert.equal(report.status, "succeeded");
   const worktrees = await runCommand("git", ["-C", repo, "worktree", "list"]);
-  assert.equal(worktrees.stdout.includes("redline-fix-AaFixture1"), true);
+  assert.equal(worktrees.stdout.includes(report.branch ?? ""), true);
 });
 
 test("Tirion exit 1 preserves a sanitized Google 503 provider error and leaves tests not run", async () => {
@@ -375,9 +443,17 @@ test("execution log records the fix attempt", async () => {
 
 test("worktree creation uses an isolated branch", async () => {
   const { report } = await runOnFixture(scan([sonarIssue()]), runner({ edit: true, fix: true }));
-  assert.equal(report.branch, "redline/fix-shift-fixture-AaFixture1");
+  assert.match(report.branch ?? "", /^redline\/fix-AaFixture1-[a-f0-9]{12}$/);
   assert.notEqual(report.branch, "main");
   assert.equal(await exists(report.worktreePath ?? ""), true);
+});
+
+test("issue worktree and branch remain stable across workflow IDs", () => {
+  const root = join(tmpdir(), "redline-stable-worktree");
+  const first = worktreeLocation(root, "workflow-one", "AaFixture1");
+  const second = worktreeLocation(root, "workflow-two", "AaFixture1");
+  assert.equal(first.branch, second.branch);
+  assert.equal(first.worktreePath, second.worktreePath);
 });
 
 function processIsAlive(pid: number): boolean {
@@ -393,7 +469,14 @@ async function writeTestRepo(script: string, files: Record<string, string> = {})
   const repo = await mkdtemp(join(tmpdir(), "redline-test-adapter-"));
   await writeFile(
     join(repo, "package.json"),
-    JSON.stringify({ name: "test-adapter-fixture", type: "module", scripts: { test: script } }, null, 2),
+    JSON.stringify({
+      name: "test-adapter-fixture",
+      type: "module",
+      scripts: {
+        test: script,
+        "test:offline": script,
+      },
+    }, null, 2),
     "utf8",
   );
   for (const [name, contents] of Object.entries(files)) {
@@ -401,6 +484,369 @@ async function writeTestRepo(script: string, files: Record<string, string> = {})
   }
   return repo;
 }
+
+test("test and Git subprocess environments exclude application secrets", async () => {
+  const secretNames = ["SONAR_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OMEGA_STORE_KEY"] as const;
+  const sshAuthNames = ["SSH_AUTH_SOCK", "GIT_SSH"] as const;
+  const environmentNames = [...secretNames, ...sshAuthNames];
+  const previous = Object.fromEntries(environmentNames.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of secretNames) {
+      process.env[name] = `fixture-${name}-secret`;
+    }
+    for (const name of sshAuthNames) {
+      process.env[name] = `fixture-${name}-value`;
+    }
+
+    const testEnv = testSubprocessEnvironment();
+    const gitEnv = gitSubprocessEnvironment();
+    for (const name of secretNames) {
+      assert.equal(testEnv[name], undefined);
+      assert.equal(gitEnv[name], undefined);
+    }
+    for (const name of sshAuthNames) {
+      assert.equal(testEnv[name], undefined);
+      assert.equal(gitEnv[name], `fixture-${name}-value`);
+    }
+    assert.ok(testEnv.PATH || testEnv.Path);
+    assert.ok(gitEnv.PATH || gitEnv.Path);
+
+    const worktreeOwnerSource = await readFile(join(process.cwd(), "src/fix/worktree-owner.ts"), "utf8");
+    assert.match(worktreeOwnerSource, /gitSubprocessEnvironment,\s*runCommand/);
+    assert.match(
+      worktreeOwnerSource,
+      /runCommand\("git",\s*\[.*?\],\s*\{[\s\S]*?env:\s*gitSubprocessEnvironment\(\)/,
+    );
+
+    const repo = await writeTestRepo("node env.test.js", {
+      "env.test.js": [
+        "const secretNames = ['SONAR_TOKEN','GITHUB_TOKEN','ANTHROPIC_API_KEY','OMEGA_STORE_KEY'];",
+        "for (const name of secretNames) {",
+        "  if (process.env[name] !== undefined) process.exit(2);",
+        "}",
+        "const sshAuthNames = ['SSH_AUTH_SOCK','GIT_SSH'];",
+        "for (const name of sshAuthNames) {",
+        "  if (process.env[name] !== undefined) process.exit(4);",
+        "}",
+        "if (!process.env.PATH && !process.env.Path) process.exit(3);",
+        "console.log('sanitized-test-env');",
+      ].join("\n"),
+    });
+    const result = await runRepositoryTests(repo);
+    assert.equal(result.passed, true, result.stderr || result.stdout);
+  } finally {
+    for (const name of environmentNames) {
+      const value = previous[name];
+      if (value === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+  }
+});
+
+test("automated workflow selects test:offline instead of live test", async () => {
+  const repo = await mkdtemp(join(tmpdir(), "redline-offline-test-selection-"));
+  await writeFile(
+    join(repo, "package.json"),
+    JSON.stringify({
+      name: "offline-test-selection",
+      type: "module",
+      scripts: {
+        test: "node live.test.js",
+        "test:offline": "node offline.test.js",
+      },
+    }, null, 2),
+    "utf8",
+  );
+  await writeFile(join(repo, "live.test.js"), "console.error('live test ran'); process.exit(9);\n", "utf8");
+  await writeFile(join(repo, "offline.test.js"), "console.log('offline test ran');\n", "utf8");
+
+  const relevant = await runRelevantRepositoryTests(repo, "live.js");
+  assert.equal(relevant.command, "npm run test:offline");
+  assert.equal(relevant.passed, true, relevant.stderr || relevant.stdout);
+  assert.equal(relevant.stdout.includes("offline test ran"), true);
+  assert.equal(relevant.stdout.includes("live test ran"), false);
+
+  const suite = await runRepositoryTests(repo);
+  assert.equal(suite.command, "npm run test:offline");
+  assert.equal(suite.passed, true, suite.stderr || suite.stdout);
+});
+
+test("automated workflow rejects missing test:offline script", async () => {
+  const repo = await mkdtemp(join(tmpdir(), "redline-missing-offline-script-"));
+  await writeFile(
+    join(repo, "package.json"),
+    JSON.stringify({ name: "missing-offline", scripts: { test: "node live.test.js" } }, null, 2),
+    "utf8",
+  );
+  await assert.rejects(
+    () => runRepositoryTests(repo),
+    /No "test:offline" package script/,
+  );
+});
+
+test("P0-5 remote-ref parser rejects malformed, duplicate, and ambiguous output", () => {
+  const sha = "a".repeat(40);
+  assert.deepEqual(
+    parseRemoteDefaultBranchOutput(`ref: refs/heads/main\tHEAD\n${sha}\tHEAD\n`),
+    { branch: "main", sha },
+  );
+  for (const output of [
+    "",
+    `ref: refs/heads/main\tHEAD\n${sha}\tHEAD\nunexpected\n`,
+    `ref: refs/heads/main\tHEAD\nref: refs/heads/release\tHEAD\n${sha}\tHEAD\n`,
+    `ref: refs/heads/main\tHEAD\n${sha}\tHEAD\n${"b".repeat(40)}\tHEAD\n`,
+    `ref: refs/heads/main\tHEAD\nnot-a-sha\tHEAD\n`,
+  ]) {
+    assert.throws(() => parseRemoteDefaultBranchOutput(output), /Unable to verify/);
+  }
+});
+
+test("P0-5 verifies remote default branch and fails on remote changes or lookup failure", async () => {
+  const repo = await createFixtureRepo();
+  const before = await readRemoteDefaultBranch(repo);
+  assert.equal(before.branch, "main");
+  assert.equal(before.sha, await currentSha(repo));
+
+  await writeFile(join(repo, "remote-change.txt"), "unexpected remote change\n", "utf8");
+  await runCommand("git", ["-C", repo, "add", "--", "remote-change.txt"]);
+  await runCommand("git", ["-C", repo, "-c", "commit.gpgsign=false", "commit", "-m", "remote change"]);
+  await assert.rejects(
+    () => verifyRemoteDefaultBranch(repo, before),
+    /changed unexpectedly/,
+  );
+
+  const missingRemote = await createFixtureRepo();
+  await runCommand("git", ["-C", missingRemote, "remote", "remove", "origin"]);
+  await assert.rejects(
+    () => readRemoteDefaultBranch(missingRemote),
+    /Unable to verify|No such remote|origin/,
+  );
+
+  const lookupFixture = await createFixtureRepo();
+  const lookupPaths = redlinePaths(await mkdtemp(join(tmpdir(), "redline-p0-5-lookup-")));
+  const lookupReport = await runFixEngine(loadConfig(), lookupPaths, scan([sonarIssue()]), {
+    repoPath: lookupFixture,
+    defaultBranch: "main",
+    startPoint: "main",
+    worktreeRoot: await mkdtemp(join(tmpdir(), "redline-p0-5-worktrees-")),
+    workflowId: "p0-5-lookup",
+    readRemoteDefaultBranch: async () => {
+      throw new Error("remote lookup unavailable");
+    },
+  });
+  assert.equal(lookupReport.status, "failed");
+  assert.match(lookupReport.reason, /remote lookup unavailable/);
+  assert.equal(lookupReport.defaultBranchShaBefore, "");
+  assert.equal(lookupReport.defaultBranchShaAfter, "");
+
+  const changeFixture = await createFixtureRepo();
+  const changePaths = redlinePaths(await mkdtemp(join(tmpdir(), "redline-p0-5-change-")));
+  const changeReport = await runFixEngine(loadConfig(), changePaths, scan([sonarIssue()]), {
+    repoPath: changeFixture,
+    defaultBranch: "main",
+    startPoint: "main",
+    worktreeRoot: await mkdtemp(join(tmpdir(), "redline-p0-5-change-worktrees-")),
+    workflowId: "p0-5-change",
+    readRemoteDefaultBranch: async () => ({ branch: "main", sha: await currentSha(changeFixture) }),
+    verifyRemoteDefaultBranch: async () => {
+      throw new Error("Remote default branch changed unexpectedly.");
+    },
+    runner: async (request) => runner({ edit: true, fix: true })(request),
+  });
+  assert.equal(changeReport.status, "failed");
+  assert.match(changeReport.reason, /changed unexpectedly/);
+});
+
+test("P0-4 rejects protected, staged, committed, oversized, and check-weakened fixes", async () => {
+  const baseRepo = await createFixtureRepo();
+  const baseSha = await currentSha(baseRepo);
+
+  await mkdir(join(baseRepo, ".github", "workflows"), { recursive: true });
+  await writeFile(join(baseRepo, ".github", "workflows", "ci.yml"), "name: changed\n", "utf8");
+  await assert.rejects(
+    () => assertFixDiffSafe(baseRepo, baseSha, [".github/workflows/ci.yml"], {
+      ignoredFilesBefore: NO_IGNORED_FILES,
+    }),
+    /protected path/,
+  );
+
+  const protectedPaths = [
+    ["package.json", "{}\n"],
+    ["package-lock.json", "{}\n"],
+    ["sonar-project.properties", "sonar.sources=src\n"],
+    ["sample.test.js", "test.skip('changed', () => {});\n"],
+    ["src/fix/engine.ts", "// changed\n"],
+    ["jest.config.ts", "export default {};\n"],
+    ["vitest.config.ts", "export default {};\n"],
+    ["playwright.config.ts", "export default {};\n"],
+    ["pytest.ini", "[pytest]\n"],
+    ["tox.ini", "[tox]\n"],
+    ["phpunit.xml", "<phpunit/>\\n"],
+    ["src/security.ts", "export const changed = true;\n"],
+    ["src/validation.ts", "export const changed = true;\n"],
+  ] as const;
+  for (const [protectedPath, content] of protectedPaths) {
+    const repo = await createFixtureRepo();
+    const sha = await currentSha(repo);
+    await mkdir(join(repo, dirname(protectedPath)), { recursive: true });
+    await writeFile(join(repo, protectedPath), content, "utf8");
+    await assert.rejects(
+      () => assertFixDiffSafe(repo, sha, [protectedPath], { ignoredFilesBefore: NO_IGNORED_FILES }),
+      /protected path/,
+    );
+  }
+
+  const stagedRepo = await createFixtureRepo();
+  const stagedSha = await currentSha(stagedRepo);
+  await writeFile(join(stagedRepo, "sample.js"), "export const changed = true;\n", "utf8");
+  await runCommand("git", ["-C", stagedRepo, "add", "--", "sample.js"]);
+  await assert.rejects(
+    () => assertFixDiffSafe(stagedRepo, stagedSha, ["sample.js"], { ignoredFilesBefore: NO_IGNORED_FILES }),
+    /staged unexpected changes/,
+  );
+
+  const committedRepo = await createFixtureRepo();
+  const committedSha = await currentSha(committedRepo);
+  await writeFile(join(committedRepo, "sample.js"), "export const changed = true;\n", "utf8");
+  await runCommand("git", ["-C", committedRepo, "add", "--", "sample.js"]);
+  await runCommand("git", ["-C", committedRepo, "-c", "commit.gpgsign=false", "commit", "-m", "unexpected"]);
+  await assert.rejects(
+    () => assertFixDiffSafe(committedRepo, committedSha, ["sample.js"], { ignoredFilesBefore: NO_IGNORED_FILES }),
+    /unexpected commit/,
+  );
+
+  const oversizedRepo = await createFixtureRepo();
+  const oversizedSha = await currentSha(oversizedRepo);
+  for (let index = 0; index < 21; index += 1) {
+    await writeFile(join(oversizedRepo, `extra-${index}.txt`), "x\n", "utf8");
+  }
+  await assert.rejects(
+    () => assertFixDiffSafe(oversizedRepo, oversizedSha, [], { ignoredFilesBefore: NO_IGNORED_FILES }),
+    /too many files/,
+  );
+
+  const nosonarRepo = await createFixtureRepo();
+  const nosonarSha = await currentSha(nosonarRepo);
+  await writeFile(join(nosonarRepo, "sample.js"), "// NOSONAR\nexport const changed = true;\n", "utf8");
+  await assert.rejects(
+    () => assertFixDiffSafe(nosonarRepo, nosonarSha, ["sample.js"], { ignoredFilesBefore: NO_IGNORED_FILES }),
+    /weaken checks/,
+  );
+
+  const skippedRepo = await createFixtureRepo();
+  const skippedSha = await currentSha(skippedRepo);
+  await writeFile(join(skippedRepo, "sample.js"), "test.skip('weakened', () => {});\n", "utf8");
+  await assert.rejects(
+    () => assertFixDiffSafe(skippedRepo, skippedSha, ["sample.js"], { ignoredFilesBefore: NO_IGNORED_FILES }),
+    /weaken checks/,
+  );
+
+  const alternateSyntax = [
+    "test.only('weakened', () => {});",
+    "test.todo('weakened');",
+    "describe.only('weakened', () => {});",
+    "suite.skip('weakened', () => {});",
+    "xtest('weakened', () => {});",
+    "xdescribe('weakened', () => {});",
+    "@pytest.mark.skip(reason='weakened')",
+    "@pytest.mark.skipif(condition, reason='weakened')",
+    "@unittest.skip('weakened')",
+  ];
+  for (const syntax of alternateSyntax) {
+    const repo = await createFixtureRepo();
+    const sha = await currentSha(repo);
+    await writeFile(join(repo, "sample.js"), `${syntax}\n`, "utf8");
+    await assert.rejects(
+      () => assertFixDiffSafe(repo, sha, ["sample.js"], { ignoredFilesBefore: NO_IGNORED_FILES }),
+      /weaken checks/,
+    );
+  }
+
+  const binaryRepo = await createFixtureRepo();
+  await writeFile(join(binaryRepo, "asset.bin"), Buffer.from([0, ...new Array<number>(99).fill(1)]));
+  await runCommand("git", ["-C", binaryRepo, "add", "--", "asset.bin"]);
+  await runCommand("git", ["-C", binaryRepo, "-c", "commit.gpgsign=false", "commit", "-m", "add binary"]);
+  const binarySha = await currentSha(binaryRepo);
+  await writeFile(join(binaryRepo, "asset.bin"), Buffer.from([0, ...new Array<number>(2999).fill(2)]));
+  await assert.rejects(
+    () => assertFixDiffSafe(binaryRepo, binarySha, ["asset.bin"], {
+      ignoredFilesBefore: NO_IGNORED_FILES,
+      maxChangedLines: 1000,
+    }),
+    /too many diff lines/,
+  );
+});
+
+test("ignored file changes are detected without counting unchanged ignored files", async () => {
+  const repo = await createFixtureRepo();
+  await writeFile(join(repo, ".git", "info", "exclude"), "ignored-fixtures/\n", "utf8");
+  const ignoredDir = join(repo, "ignored-fixtures");
+  await mkdir(ignoredDir);
+  await writeFile(join(ignoredDir, "existing.cache"), "existing data\n", "utf8");
+
+  const baseSha = await currentSha(repo);
+  const ignoredFilesBefore = await snapshotIgnoredFiles(repo);
+  assert.deepEqual(await changedFiles(repo, ignoredFilesBefore), []);
+  await assertFixDiffSafe(repo, baseSha, [], { ignoredFilesBefore });
+
+  await writeFile(join(ignoredDir, "existing.cache"), "updated data\n", "utf8");
+  await writeFile(join(ignoredDir, "new.cache"), "new data\n", "utf8");
+  const changed = await changedFiles(repo, ignoredFilesBefore);
+  assert.deepEqual(changed, [
+    "ignored-fixtures/existing.cache",
+    "ignored-fixtures/new.cache",
+  ]);
+
+  const size = await diffSize(repo, ignoredFilesBefore);
+  assert.deepEqual(size.ignored, changed);
+  assert.equal(size.files.length, 2);
+  assert.equal(size.additions, 4);
+  assert.equal(size.deletions, 2);
+  await assert.rejects(
+    () => assertFixDiffSafe(repo, baseSha, changed, {
+      ignoredFilesBefore,
+      maxChangedFiles: 1,
+    }),
+    /too many files/,
+  );
+  await assert.rejects(
+    () => assertFixDiffSafe(repo, baseSha, changed, {
+      ignoredFilesBefore,
+      maxChangedLines: 1,
+    }),
+    /too many diff lines/,
+  );
+  await assert.rejects(
+    () => assertFixDiffSafe(repo, baseSha, changed, { ignoredFilesBefore }),
+    /modified ignored files/,
+  );
+});
+
+test("ignored changes from Tirion fail before repository tests start", async () => {
+  const repo = await createFixtureRepo();
+  await writeFile(join(repo, ".git", "info", "exclude"), "ignored-output.js\n", "utf8");
+  const paths = redlinePaths(await mkdtemp(join(tmpdir(), "redline-ignored-fix-")));
+  const report = await runFixEngine(loadConfig(), paths, scan([sonarIssue()]), {
+    repoPath: repo,
+    defaultBranch: "main",
+    startPoint: "main",
+    worktreeRoot: await mkdtemp(join(tmpdir(), "redline-ignored-worktrees-")),
+    workflowId: "ignored-fix",
+    runner: async (request) => {
+      const result = await runner({ edit: true, fix: true })(request);
+      await writeFile(join(request.worktreePath, "ignored-output.js"), "export const hidden = true;\n", "utf8");
+      return result;
+    },
+  });
+
+  assert.equal(report.status, "failed");
+  assert.match(report.reason, /modified ignored files/);
+  assert.deepEqual(report.changedFiles, ["sample.js", "ignored-output.js"]);
+  assert.equal(report.testPassed, null);
+});
 
 test("a genuinely passing repository test run returns success", async () => {
   const repo = await writeTestRepo("node sample.test.js", {
@@ -537,13 +983,15 @@ test("each fix attempt writes isolated evidence and a failure report", async () 
     ...options,
     runner: runner({ exitCode: 1, error: GOOGLE_503_ERROR }),
   });
-  const firstPrompt = await readFile(join(first.evidenceDir ?? "", "tirion-prompt.txt"), "utf8");
+  assert.equal(await exists(join(first.evidenceDir ?? "", "tirion-prompt.txt")), false);
+  const firstReport = await readFile(join(first.evidenceDir ?? "", "fix-report.json"), "utf8");
   const second = await runFixEngine(loadConfig(), paths, scan([sonarIssue()]), {
     ...options,
     runner: runner({ timedOut: true, edit: false }),
   });
   assert.notEqual(first.evidenceDir, second.evidenceDir);
-  assert.equal(await readFile(join(first.evidenceDir ?? "", "tirion-prompt.txt"), "utf8"), firstPrompt);
+  assert.equal(await exists(join(second.evidenceDir ?? "", "tirion-prompt.txt")), false);
+  assert.equal(await readFile(join(first.evidenceDir ?? "", "fix-report.json"), "utf8"), firstReport);
   assert.equal(await exists(join(first.evidenceDir ?? "", "fix-report.json")), true);
   assert.equal(await exists(join(second.evidenceDir ?? "", "fix-report.json")), true);
   assert.equal(await exists(join(first.evidenceDir ?? "", "tool-events.json")), true);
@@ -586,13 +1034,13 @@ test("a timed-out repository test is reported as timeout and leaves no child pro
     "hang.js": [
       "import { spawn } from 'node:child_process';",
       "import { writeFileSync } from 'node:fs';",
-      "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', detached: true });",
       "writeFileSync('child.pid', String(child.pid));",
       "setInterval(() => {}, 1000);",
       "",
     ].join("\n"),
   });
-  const result = await runRepositoryTests(repo, 2_000);
+  const result = await runRepositoryTests(repo, 5_000);
   assert.equal(result.timedOut, true);
   assert.equal(result.passed, false);
   assert.notEqual(result.exitCode, 0);
@@ -617,7 +1065,7 @@ test("a timed-out repository test is reported as timeout and leaves no child pro
   assert.equal(processIsAlive(childPid), false);
 });
 
-test("two workflows fixing the same issue cannot share a worktree", async () => {
+test("a retained issue worktree can be safely reused across workflow IDs", async () => {
   const repo = await createFixtureRepo();
   const paths = redlinePaths(await mkdtemp(join(tmpdir(), "redline-fix-runtime-")));
   const worktreeRoot = await mkdtemp(join(tmpdir(), "redline-worktrees-"));
@@ -646,12 +1094,47 @@ test("two workflows fixing the same issue cannot share a worktree", async () => 
       return runner({ edit: true, fix: true })(request);
     },
   });
-  assert.equal(secondCalls, 1);
-  assert.equal(second.status, "succeeded");
-  assert.notEqual(second.worktreePath, first.worktreePath);
+  assert.equal(secondCalls, 1, second.reason);
+  assert.equal(second.status, "succeeded", second.reason);
+  assert.equal(second.worktreePath, first.worktreePath);
   assert.equal(await exists(first.worktreePath ?? ""), true);
-  assert.equal(await readFile(join(first.worktreePath ?? "", "sample.js"), "utf8"), firstEdit);
-  assert.match(second.worktreePath ?? "", /shift-two/);
+  assert.notEqual(await readFile(join(first.worktreePath ?? "", "sample.js"), "utf8"), firstEdit);
+});
+
+test("an active issue lock prevents another workflow from adopting its stable worktree", async () => {
+  const repo = await createFixtureRepo();
+  const paths = redlinePaths(await mkdtemp(join(tmpdir(), "redline-active-worktree-")));
+  const worktreeRoot = await mkdtemp(join(tmpdir(), "redline-active-worktrees-"));
+  const first = await runFixEngine(loadConfig(), paths, scan([sonarIssue()]), {
+    repoPath: repo,
+    defaultBranch: "main",
+    startPoint: "main",
+    worktreeRoot,
+    workflowId: "workflow-owner",
+    runner: runner({ timedOut: true, edit: true, fix: false }),
+  });
+  assert.equal(first.status, "failed");
+  assert.ok(first.worktreePath);
+  const lockKey = `issue-${first.issueKey}`;
+  await acquireLock(paths.locks, lockKey, "workflow-owner");
+
+  let secondCalls = 0;
+  const second = await runFixEngineWithoutLock(loadConfig(), paths, scan([sonarIssue()]), {
+    repoPath: repo,
+    defaultBranch: "main",
+    startPoint: "main",
+    worktreeRoot,
+    workflowId: "workflow-contender",
+    runner: async (request) => {
+      secondCalls += 1;
+      return runner({ edit: true, fix: true })(request);
+    },
+  });
+  assert.equal(second.status, "rejected");
+  assert.match(second.reason, /another active workflow/);
+  assert.equal(secondCalls, 0);
+  assert.equal(await exists(first.worktreePath), true);
+  await releaseLock(paths.locks, lockKey, "workflow-owner");
 });
 
 test("an old worktree cannot be adopted by a new workflow", async () => {
@@ -772,81 +1255,116 @@ test("windows job spawn kills a detached child after its parent exits before tra
     return;
   }
   const diagnosticDir = await mkdtemp(join(tmpdir(), "redline-job-orphan-"));
-  const pidFile = join(diagnosticDir, "child.pid");
-  const parentScript = [
-    "import { spawn } from 'node:child_process';",
-    "import { writeFileSync } from 'node:fs';",
-    "try {",
-    "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });",
-    "child.unref();",
-    `writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
-    "} catch (error) {",
-    "console.error(error.stack ?? error.message);",
-    "process.exit(1);",
-    "}",
-    "process.exit(0);",
-  ].join("");
   let owned: Awaited<ReturnType<typeof spawnOwnedProcess>> | null = null;
-  const stdout: Buffer[] = [];
-  const stderr: Buffer[] = [];
-  let launchError: string | null = null;
-  let childPidText: string | null = null;
-  let parentExitCode: number | null = null;
-  let closeError: string | null = null;
   try {
-    owned = await spawnOwnedProcess(process.execPath, ["--input-type=module", "-e", parentScript]);
-    owned.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    owned.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    const pidFile = join(diagnosticDir, "child.pid");
+    const errorFile = join(diagnosticDir, "parent-error.txt");
+    const releaseFile = join(diagnosticDir, "release-parent");
+    const parentExitFile = join(diagnosticDir, "parent-exit-code.txt");
+    const parentSourcePath = join(diagnosticDir, "parent.cjs");
+    const parentScript = [
+      "const { spawn } = require('node:child_process');",
+      "const { existsSync, writeFileSync } = require('node:fs');",
+      `process.on('exit', code => writeFileSync(${JSON.stringify(parentExitFile)}, String(code)));`,
+      "try {",
+      "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true, windowsHide: true });",
+      "child.once('spawn', () => {",
+      `  writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+      "  child.unref();",
+      "  const releasePoll = setInterval(() => {",
+      `    if (existsSync(${JSON.stringify(releaseFile)})) { clearInterval(releasePoll); process.exitCode = 0; }`,
+      "  }, 25);",
+      "});",
+      `child.once('error', error => { writeFileSync(${JSON.stringify(errorFile)}, error.stack ?? error.message); process.exitCode = 1; });`,
+      "} catch (error) {",
+      `writeFileSync(${JSON.stringify(errorFile)}, error.stack ?? error.message);`,
+      "console.error(error.stack ?? error.message);",
+      "process.exitCode = 1;",
+      "}",
+    ].join("");
+    await writeFile(parentSourcePath, parentScript, "utf8");
 
-    const childDeadline = Date.now() + 8_000;
-    while (!childPidText && Date.now() < childDeadline) {
-      try {
-        childPidText = (await readFile(pidFile, "utf8")).trim();
-      } catch (error) {
-        if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
-          throw error;
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let launchError: string | null = null;
+    let childPidText: string | null = null;
+    let ownedExitCode: number | null = null;
+    let ownedExited = false;
+    try {
+      owned = await spawnOwnedProcess(process.execPath, [parentSourcePath]);
+      owned.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+      owned.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      void owned.exit.then((code) => {
+        ownedExitCode = code;
+        ownedExited = true;
+      });
+
+      const childDeadline = Date.now() + 8_000;
+      while (!childPidText && !ownedExited && Date.now() < childDeadline) {
+        try {
+          childPidText = (await readFile(pidFile, "utf8")).trim();
+        } catch (error) {
+          if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
-        await new Promise((resolve) => setTimeout(resolve, 50));
       }
+    } catch (error) {
+      launchError = error instanceof Error ? error.message : String(error);
     }
-  } catch (error) {
-    launchError = error instanceof Error ? error.message : String(error);
+
+    const parentScriptError = await readFile(errorFile, "utf8").catch(() => null);
+    let naturalExitCode = await readFile(parentExitFile, "utf8").catch(() => null);
+    const diagnostics = () => [
+      `parentPid=${owned?.pid ?? "not-started"}`,
+      `parentExitCode=${naturalExitCode ?? "not-written"}`,
+      `ownedHelperExitCode=${ownedExitCode ?? "unknown"}`,
+      `childPid=${childPidText ?? "not-written"}`,
+      `launchError=${launchError ?? "<none>"}`,
+      `parentScriptError=${parentScriptError ?? "<none>"}`,
+      `stdout=${Buffer.concat(stdout).toString("utf8").trim() || "<empty>"}`,
+      `stderr=${Buffer.concat(stderr).toString("utf8").trim() || "<empty>"}`,
+    ].join("; ");
+
+    assert.equal(launchError, null, `Owned parent spawn failed: ${diagnostics()}`);
+    assert.ok(childPidText, `Timed out waiting for child.pid: ${diagnostics()}`);
+    const childPid = Number.parseInt(childPidText, 10);
+    assert.ok(Number.isInteger(childPid) && childPid > 0, `Invalid child PID: ${diagnostics()}`);
+
+    const childAliveDeadline = Date.now() + 2_000;
+    while (!processIsAlive(childPid) && Date.now() < childAliveDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(processIsAlive(childPid), true, `Detached child never became alive: ${diagnostics()}`);
+
+    await writeFile(releaseFile, "exit\n", "utf8");
+    const naturalExitDeadline = Date.now() + 8_000;
+    while (!ownedExited && Date.now() < naturalExitDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(ownedExited, true, `Owned helper did not finish after parent exit: ${diagnostics()}`);
+    naturalExitCode = await readFile(parentExitFile, "utf8").catch(() => null);
+    assert.equal(naturalExitCode, "0", `Parent did not exit naturally with code 0: ${diagnostics()}`);
+    assert.equal(processIsAlive(owned?.pid ?? 0), false, `Parent remained alive after natural exit: ${diagnostics()}`);
+
+    await owned?.close();
+    const goneDeadline = Date.now() + 5_000;
+    while (processIsAlive(childPid) && Date.now() < goneDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(processIsAlive(owned?.pid ?? 0), false, `Owned parent is still running: ${diagnostics()}`);
+    assert.equal(processIsAlive(childPid), false, `Detached descendant is still running: ${diagnostics()}`);
   } finally {
-    if (owned) {
-      try {
+    try {
+      if (owned) {
         await owned.close();
-      } catch (error) {
-        closeError = error instanceof Error ? error.message : String(error);
+        await owned.exit;
       }
-      try {
-        parentExitCode = await owned.exit;
-      } catch (error) {
-        closeError ??= error instanceof Error ? error.message : String(error);
-      }
+    } finally {
+      await rm(diagnosticDir, { recursive: true, force: true });
     }
   }
-
-  const diagnostics = [
-    `parentPid=${owned?.pid ?? "not-started"}`,
-    `parentExitCode=${parentExitCode ?? "unknown"}`,
-    `childPid=${childPidText ?? "not-written"}`,
-    `launchError=${launchError ?? "<none>"}`,
-    `closeError=${closeError ?? "<none>"}`,
-    `stdout=${Buffer.concat(stdout).toString("utf8").trim() || "<empty>"}`,
-    `stderr=${Buffer.concat(stderr).toString("utf8").trim() || "<empty>"}`,
-  ].join("; ");
-  assert.equal(launchError, null, `Owned parent spawn failed: ${diagnostics}`);
-  assert.ok(childPidText, `Timed out waiting for child.pid: ${diagnostics}`);
-  const childPid = Number.parseInt(childPidText, 10);
-  assert.ok(Number.isInteger(childPid) && childPid > 0, `Invalid child PID: ${diagnostics}`);
-  assert.equal(closeError, null, `Owned process cleanup failed: ${diagnostics}`);
-
-  const goneDeadline = Date.now() + 5_000;
-  while (processIsAlive(childPid) && Date.now() < goneDeadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.equal(processIsAlive(owned?.pid ?? 0), false, `Owned parent is still running: ${diagnostics}`);
-  assert.equal(processIsAlive(childPid), false, `Detached descendant is still running: ${diagnostics}`);
 });
 
 test("cleanup stays fail-closed when a parent dies before tracking", async () => {

@@ -1,0 +1,40 @@
+# Nightshift broker-only execution policy.
+# This workspace policy is not active until reviewed and trusted in Tirion.
+
+[permissions]
+# The only automatically permitted tool route is the dedicated Nightshift MCP broker.
+allow = ["MCP(mcp__nightshift_broker__*)"]
+
+# Deny native tools explicitly. Other MCP calls use the profile's ask fallback.
+deny = [
+  "Read(**)",
+  "Search(**)",
+  "Edit(**)",
+  "Bash(*)",
+  "Graph(*)",
+  "NetCommand(*)",
+  "WebFetch(*)",
+  "WebSearch(*)",
+  "Net(*)",
+  "Resource(*)",
+  "Browser(*)",
+  "Computer(*)",
+  "InstructionScope(*)",
+  "Memory(*)",
+  "Publish(*)",
+  "Agent(*)",
+]
+
+# Access fallback for every operation without a matching rule. The exact MCP
+# allow above therefore permits only the Nightshift broker; other MCP routes ask.
+[access_profiles.nightshift_broker_only]
+read = "deny"
+search = "deny"
+ignored_search = "deny"
+edit = "deny"
+shell = "deny"
+network = "deny"
+mcp = "ask"
+git = "deny"
+compiler = "deny"
+destructive = "deny"

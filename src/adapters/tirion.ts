@@ -1,6 +1,5 @@
 import { access } from "node:fs/promises";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { withTemporaryDirectory } from "./temporary-directory.js";
 import { join } from "node:path";
 import {
   FileSubagentSessionStore,
@@ -8,7 +7,6 @@ import {
   SubagentSupervisor,
   createShellSubagentProfile,
 } from "@future-agi/omega-core";
-import { redactSecrets } from "../log.js";
 import { runCommand } from "./process.js";
 
 export interface TirionBuildSelection {
@@ -53,15 +51,21 @@ export async function resolveTirionExecutable(configuredPath: string): Promise<s
   return configuredPath;
 }
 
+function versionFromOutput(output: string): string {
+  return output.match(/\b\d+(?:\.\d+){2,3}\b/)?.[0] ?? "";
+}
+
 export async function readTirionVersion(executable: string): Promise<string> {
   const result = await runCommand(executable, ["--version"], {
     env: tirionEnv(),
     timeoutMs: 20_000,
   });
   if (result.exitCode !== 0) {
-    throw new Error(redactSecrets(result.stderr || result.stdout || "tirion --version failed"));
+    throw new Error("Tirion version command failed with exit code " + result.exitCode + ".");
   }
-  return result.stdout.trim();
+  const version = versionFromOutput(result.stdout);
+  if (!version) throw new Error("Tirion version command did not report a recognizable version.");
+  return version;
 }
 
 export async function readTirionBuildSelection(executable: string): Promise<TirionBuildSelection> {
@@ -70,7 +74,7 @@ export async function readTirionBuildSelection(executable: string): Promise<Tiri
     timeoutMs: 20_000,
   });
   if (result.exitCode !== 0) {
-    throw new Error(redactSecrets(result.stderr || "tirion config dump failed"));
+    throw new Error("Tirion config dump failed with exit code " + result.exitCode + ".");
   }
   const providerMatch = result.stdout.match(/^# provider = (\S+)/m);
   const modelMatch = result.stdout.match(/^build_base_model_fallback = "([^"]+)"/m);
@@ -96,37 +100,30 @@ export async function superviseTirionVersion(executable: string): Promise<{
   readonly stdout: string;
   readonly exitCode: number | null;
 }> {
-  const dir = await mkdtemp(join(tmpdir(), "redline-tirion-supervisor-"));
-  const profile = createShellSubagentProfile({
-    id: "tirion-version",
-    name: "Tirion version",
-    command: executable,
-    args: ["--version"],
-    timeoutMs: 20_000,
-    env: Object.fromEntries(
-      Object.entries(tirionEnv()).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    ),
-  });
-  const sandbox = new LocalSandbox({
-    mode: "local",
-    root: dir,
-    inheritEnv: false,
-  });
-  const store = new FileSubagentSessionStore(join(dir, "sessions.json"));
-  const supervisor = new SubagentSupervisor({ store });
-  try {
-    const started = await supervisor.start({
-      task: "print the Tirion version",
-      profile,
-      sandbox,
+  return withTemporaryDirectory("redline-tirion-supervisor-", async (dir) => {
+    const profile = createShellSubagentProfile({
+      id: "tirion-version",
+      name: "Tirion version",
+      command: executable,
+      args: ["--version"],
+      timeoutMs: 20_000,
+      env: Object.fromEntries(
+        Object.entries(tirionEnv()).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+      ),
     });
-    const finished = await supervisor.wait(started.id);
-    return {
-      status: finished.status,
-      stdout: redactSecrets(finished.result?.stdout ?? ""),
-      exitCode: finished.result?.exitCode ?? null,
-    };
-  } finally {
-    supervisor.dispose();
-  }
+    const sandbox = new LocalSandbox({ mode: "local", root: dir, inheritEnv: false });
+    const store = new FileSubagentSessionStore(join(dir, "sessions.json"));
+    const supervisor = new SubagentSupervisor({ store });
+    try {
+      const started = await supervisor.start({ task: "print the Tirion version", profile, sandbox });
+      const finished = await supervisor.wait(started.id);
+      return {
+        status: finished.status,
+        stdout: versionFromOutput(finished.result?.stdout ?? ""),
+        exitCode: finished.result?.exitCode ?? null,
+      };
+    } finally {
+      await supervisor.dispose();
+    }
+  });
 }

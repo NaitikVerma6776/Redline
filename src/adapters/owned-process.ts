@@ -1,9 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { stopProcessTree, windowsSystemExecutable } from "./process.js";
+import { windowsSystemExecutable } from "./process.js";
+import {
+  JOB_HELPER_CLEANUP_FAILURE,
+  closeHelperProcess,
+  type HelperCloseOptions,
+  type HelperProcess,
+} from "./process-tree.js";
 
 export interface OwnedProcess {
   readonly pid: number;
@@ -15,7 +18,6 @@ export interface OwnedProcess {
 
 const WINDOWS_JOB_SPAWN_SCRIPT = `
 $ErrorActionPreference = 'Stop'
-$spec = Get-Content -Raw -Path $args[0] | ConvertFrom-Json
 $argList = @()
 if ($null -ne $spec.args) { $argList = @($spec.args) }
 $cwd = $null
@@ -165,6 +167,27 @@ public static class RedlineOwnedSpawn {
     return sb.ToString();
   }
 
+  static string ResolveExecutable(string command) {
+    if (string.IsNullOrWhiteSpace(command)) {
+      throw new InvalidOperationException("CreateProcess command was empty");
+    }
+    if (Path.IsPathRooted(command) || command.IndexOf(Path.DirectorySeparatorChar) >= 0 || command.IndexOf(Path.AltDirectorySeparatorChar) >= 0) {
+      return Path.GetFullPath(command);
+    }
+    string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+    string[] extensions = Path.HasExtension(command)
+      ? new string[] { "" }
+      : (Environment.GetEnvironmentVariable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").Split(';');
+    foreach (string directory in path.Split(Path.PathSeparator)) {
+      if (string.IsNullOrWhiteSpace(directory)) continue;
+      foreach (string extension in extensions) {
+        string candidate = Path.Combine(directory, command + extension);
+        if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+      }
+    }
+    throw new FileNotFoundException("CreateProcess executable was not found on PATH");
+  }
+
   static void CopyPipe(IntPtr handle, Stream output) {
     using (var input = new FileStream(new SafeFileHandle(handle, true), FileAccess.Read, 4096, false)) {
       input.CopyTo(output);
@@ -224,10 +247,11 @@ public static class RedlineOwnedSpawn {
         commandLine.Append(Quote(arg ?? ""));
       }
     }
-
     PROCESS_INFORMATION pi;
     uint flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
-    if (!CreateProcess(command, commandLine, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref startup, out pi)) {
+    // Resolve bare names through explicit PATH entries so CreateProcess does
+    // not implicitly trust an executable in the untrusted working directory.
+    if (!CreateProcess(ResolveExecutable(command), commandLine, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref startup, out pi)) {
       throw new InvalidOperationException("CreateProcess failed: " + Marshal.GetLastWin32Error());
     }
 
@@ -347,9 +371,36 @@ function spawnUnixOwnedProcess(
         return;
       }
       closed = true;
-      await stopProcessTree(child.pid);
+      // Unix owned children are detached into their own process group.
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
       await exit;
     },
+  };
+}
+
+export function createBoundedHelperCloser(
+  helper: HelperProcess,
+  isClosed: () => boolean,
+  options: HelperCloseOptions = {},
+): () => Promise<void> {
+  let closePromise: Promise<void> | null = null;
+  return () => {
+    if (!closePromise) {
+      closePromise = (async () => {
+        if (isClosed()) {
+          return;
+        }
+        const terminated = await closeHelperProcess(helper, options);
+        if (!terminated) {
+          throw new Error(JOB_HELPER_CLEANUP_FAILURE);
+        }
+      })();
+    }
+    return closePromise;
   };
 }
 
@@ -358,19 +409,13 @@ async function spawnWindowsJobProcess(
   args: readonly string[],
   options: { readonly cwd?: string; readonly env?: NodeJS.ProcessEnv },
 ): Promise<OwnedProcess> {
-  const dir = await mkdtemp(join(tmpdir(), "redline-job-spawn-"));
-  const scriptPath = join(dir, "spawn.ps1");
-  const specPath = join(dir, "spec.json");
-  await writeFile(scriptPath, `\uFEFF${WINDOWS_JOB_SPAWN_SCRIPT}`, "utf8");
-  await writeFile(
-    specPath,
-    `${JSON.stringify({ command, args, cwd: options.cwd ?? null, parentPid: process.pid }, null, 2)}\n`,
-    "utf8",
-  );
+  // Pass the helper and its data over stdin. A temporary script can be visible
+  // to Node but inaccessible to Windows PowerShell under redirected temp folders.
+  const bootstrap = "$ErrorActionPreference='Stop'; [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false); $payload = [Console]::In.ReadToEnd() | ConvertFrom-Json; $spec = $payload.spec; & ([scriptblock]::Create([string]$payload.script))";
 
   const helper = spawn(
     windowsSystemExecutable("powershell.exe"),
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath, specPath],
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", bootstrap],
     {
       cwd: options.cwd,
       env: options.env ?? process.env,
@@ -378,20 +423,20 @@ async function spawnWindowsJobProcess(
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
+  helper.stdin?.on("error", () => { /* The helper may exit before reading stdin. */ });
+  helper.stdin?.end(JSON.stringify({
+    script: WINDOWS_JOB_SPAWN_SCRIPT,
+    spec: { command, args, cwd: options.cwd ?? null, parentPid: process.pid },
+  }));
 
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  const stdoutChunks: Buffer[] = [];
-  const stderrChunks: Buffer[] = [];
-  helper.stdout?.on("data", (chunk: Buffer) => {
-    stdoutChunks.push(chunk);
-    stdout.write(chunk);
-  });
-  helper.stderr?.on("data", (chunk: Buffer) => {
-    stderrChunks.push(chunk);
-  });
+  helper.stdout?.pipe(stdout);
+  let helperClosed = false;
   const exit = new Promise<number | null>((resolve) => {
     helper.on("close", (code) => {
+      helperClosed = true;
+      stderr.end();
       resolve(code);
     });
     helper.on("error", () => resolve(1));
@@ -399,33 +444,29 @@ async function spawnWindowsJobProcess(
 
   try {
     const pid = await readWindowsPid(helper, stderr);
-    let closed = false;
+    const close = createBoundedHelperCloser(helper, () => helperClosed);
     return {
       pid,
       stdout,
       stderr,
       exit,
-      close: async () => {
-        if (!closed) {
-          closed = true;
-          helper.stdin?.end();
-        }
-        const timer = setTimeout(() => {
-          helper.kill();
-        }, 5_000);
-        await exit;
-        clearTimeout(timer);
-      },
+      close,
     };
   } catch (error) {
-    helper.kill();
-    const stdoutDetail = Buffer.concat(stdoutChunks).toString("utf8").trim();
-    const stderrDetail = Buffer.concat(stderrChunks).toString("utf8").trim();
-    const files = await readdir(dir).catch(() => ["<missing>"]);
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)} dir=${dir} files=${files.join(",")} stderr=${stderrDetail || "<empty>"} stdout=${stdoutDetail || "<empty>"}`,
-    );
+    try {
+      helper.kill();
+    } catch {
+      // Best-effort cleanup of a failed helper spawn.
+    }
+    throw new Error(error instanceof Error ? error.message : "Windows job spawn failed.");
   }
+}
+
+// Only fixed labels and bounded numeric codes may cross the helper boundary.
+export function classifyWindowsSpawnFailure(detail: string): string {
+  const stage = detail.match(/\b(CreateJobObject|SetInformationJobObject|CreateProcess|AssignProcessToJobObject|ResumeThread|stdout pipe|stderr pipe|NUL stdin) failed(?::\s*(\d{1,5})\b)?/i);
+  if (!stage) return "Windows job spawn failed before reporting a process id.";
+  return "Windows job spawn failed at " + stage[1] + (stage[2] ? " (Win32 " + stage[2] + ")" : "") + ".";
 }
 
 function readWindowsPid(helper: ChildProcess, stderr: PassThrough): Promise<number> {
@@ -447,11 +488,10 @@ function readWindowsPid(helper: ChildProcess, stderr: PassThrough): Promise<numb
       clearTimeout(timer);
       helper.stderr?.off("data", onData);
       helper.stderr?.off("end", onEnd);
-      helper.stderr?.on("data", (chunk: Buffer) => stderr.write(chunk));
-      helper.stderr?.on("end", () => stderr.end());
       if (rest.length > 0) {
         stderr.write(rest);
       }
+      helper.stderr?.pipe(stderr);
       resolve(pid);
     };
 
@@ -473,7 +513,7 @@ function readWindowsPid(helper: ChildProcess, stderr: PassThrough): Promise<numb
       const rest = pending.subarray(newline + 1);
       const match = line.match(/^pid=(\d+)$/);
       if (!match) {
-        fail(new Error(line || "Windows job spawn failed before reporting a process id."));
+        fail(new Error(classifyWindowsSpawnFailure(line)));
         return true;
       }
       succeed(Number(match[1]), rest);
@@ -487,17 +527,15 @@ function readWindowsPid(helper: ChildProcess, stderr: PassThrough): Promise<numb
       if (tryParse()) {
         return;
       }
-      const detail = pending.toString("utf8").trim();
-      fail(
-        new Error(
-          detail
-            ? `Windows job spawn exited before reporting a process id (${closeCode ?? "null"}): ${detail}`
-            : `Windows job spawn exited before reporting a process id (${closeCode ?? "null"}).`,
-        ),
-      );
+      fail(new Error(classifyWindowsSpawnFailure(pending.toString("utf8")) +
+        " Helper exit code: " + (closeCode ?? "null") + "."));
     };
 
     const onData = (chunk: Buffer) => {
+      if (pending.length + chunk.length > 65_536) {
+        fail(new Error("Windows job spawn exceeded the helper diagnostic limit."));
+        return;
+      }
       pending = Buffer.concat([pending, chunk]);
       tryParse();
     };

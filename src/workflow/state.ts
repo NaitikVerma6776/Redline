@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { redactSecrets } from "../log.js";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { writePrivateAtomic } from "../private-file.js";
+import { redactSecrets, serializePrivateState } from "../log.js";
 
 export type WorkflowStage = "scan" | "select" | "fix" | "propose" | "report" | "finished";
 export type WorkflowStatus = "running" | "succeeded" | "failed" | "needs_human" | "stopped";
@@ -53,10 +54,9 @@ function containsSecretShape(value: string): boolean {
 }
 
 export function sanitizeWorkflowState(state: WorkflowState): WorkflowState {
-  const serialized = redactSecrets(JSON.stringify(state));
-  if (containsSecretShape(serialized)) {
-    throw new Error("Workflow state still contains a secret-shaped value.");
-  }
+  const safe = { ...state, failure: typeof state.failure === "string" ? redactSecrets(state.failure) : null };
+  const serialized = serializePrivateState(safe);
+  if (containsSecretShape(serialized)) throw new Error("Workflow state still contains a secret-shaped value.");
   return JSON.parse(serialized) as WorkflowState;
 }
 
@@ -93,10 +93,7 @@ export async function writeWorkflowState(filePath: string, state: WorkflowState)
     updatedAt: new Date().toISOString(),
     heartbeatAt: new Date().toISOString(),
   });
-  await mkdir(dirname(filePath), { recursive: true });
-  const temporaryPath = `${filePath}.tmp`;
-  await writeFile(temporaryPath, `${JSON.stringify(safe, null, 2)}\n`, "utf8");
-  await rename(temporaryPath, filePath);
+  await writePrivateAtomic(filePath, JSON.stringify(safe, null, 2) + "\n");
   return safe;
 }
 
@@ -137,16 +134,21 @@ export function createWorkflowState(input: {
   };
 }
 
-export function processIsAlive(pid: number | null): boolean {
-  if (!pid || pid <= 0) {
-    return false;
-  }
+export type ProcessLiveness = "alive" | "absent" | "unknown";
+
+export function processLiveness(pid: number | null): ProcessLiveness {
+  if (!Number.isSafeInteger(pid) || pid === null || pid <= 0) return "unknown";
   try {
     process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    return "alive";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "absent" : "unknown";
   }
+}
+
+// Unknown includes permission denied. Treat it as occupied, never as stale.
+export function processIsAlive(pid: number | null): boolean {
+  return processLiveness(pid) !== "absent";
 }
 
 export function decideRecovery(options: {

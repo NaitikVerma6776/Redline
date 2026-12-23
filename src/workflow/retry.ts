@@ -11,7 +11,7 @@ export function isTransientFailure(error: unknown): boolean {
   if (/repository tests (failed|timed out)/i.test(message)) {
     return false;
   }
-  return /timeout|timed out|429|502|503|504|ECONNRESET|ECONNREFUSED|ETIMEDOUT|unavailable|temporar|network|server5xx|capacity|high[\s-]?demand/i.test(
+  return /timeout|timed out|rate[ -]?limit|429|502|503|504|ECONNRESET|ECONNREFUSED|ETIMEDOUT|unavailable|temporar|network|server5xx|capacity|high[\s-]?demand/i.test(
     message,
   );
 }

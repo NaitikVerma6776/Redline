@@ -85,6 +85,7 @@ export async function runUnattendedShift(options: {
   let polls = 0;
   let lastWorkflowId: string | null = null;
   let consecutiveFailures = 0;
+  const processedIssueKeys = new Set<string>();
 
   await appendRunLog(logPath, {
     event: "runner_start",
@@ -132,6 +133,12 @@ export async function runUnattendedShift(options: {
       const failedState = await readWorkflowState(activeWorkflowPath(options.paths.workflows)).catch(() => null);
       if (failedState) {
         await writePhase2eReport(options.paths, failedState);
+        if (failedState.issueKey) {
+          processedIssueKeys.add(failedState.issueKey);
+        }
+      }
+      if (processedIssueKeys.size >= options.config.maxIssues) {
+        throw error instanceof Error ? error : new Error(reason);
       }
       if (consecutiveFailures >= options.config.retryAttempts || control.stopped || now() - started >= maxRuntimeMs) {
         throw error instanceof Error ? error : new Error(reason);
@@ -145,6 +152,13 @@ export async function runUnattendedShift(options: {
       : await readWorkflowState(activeWorkflowPath(options.paths.workflows)).catch(() => null);
     if (latest) {
       await writePhase2eReport(options.paths, latest);
+      if (latest.issueKey) {
+        processedIssueKeys.add(latest.issueKey);
+      }
+    }
+
+    if (processedIssueKeys.size >= options.config.maxIssues) {
+      break;
     }
 
     if (control.stopped || now() - started >= maxRuntimeMs) {

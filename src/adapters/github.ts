@@ -1,4 +1,5 @@
-import { runCommand } from "./process.js";
+import { githubCliEnvironment, runCommand } from "./process.js";
+import { redactSecrets } from "../log.js";
 
 export interface GitHubRepository {
   readonly fullName: string;
@@ -15,7 +16,13 @@ export interface GitHubPullRequest {
   readonly merged: boolean;
   readonly htmlUrl: string;
   readonly headRef: string;
+  readonly headSha: string;
   readonly baseRef: string;
+}
+
+export interface GitHubPullRequestCreation {
+  readonly pullRequest: GitHubPullRequest;
+  readonly created: boolean;
 }
 
 export interface GitHubWriteAccess {
@@ -23,11 +30,36 @@ export interface GitHubWriteAccess {
   readonly permission: string;
 }
 
+export interface GitHubCommitCheckRun {
+  readonly name: string;
+  readonly headSha: string;
+  readonly checkSuiteHeadSha: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+}
+
+export interface GitHubCommitStatus {
+  readonly context: string;
+  readonly sha: string;
+  readonly state: string;
+}
+
+export interface GitHubCommitCheckSnapshot {
+  readonly repository: string;
+  readonly sha: string;
+  readonly checkRuns: readonly GitHubCommitCheckRun[];
+  readonly statuses: readonly GitHubCommitStatus[];
+}
+
 export class GitHubClientError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "GitHubClientError";
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 export function assertNotMergeRequest(method: string, path: string): void {
@@ -42,9 +74,11 @@ export function assertNotMergeRequest(method: string, path: string): void {
 
 export class GitHubClient {
   readonly #token: string;
+  readonly #fetcher: typeof fetch | null;
 
-  constructor(token = "") {
+  constructor(token = "", fetcher?: typeof fetch) {
     this.#token = token;
+    this.#fetcher = fetcher ?? null;
   }
 
   async getRepository(owner: string, repo: string): Promise<GitHubRepository> {
@@ -66,31 +100,53 @@ export class GitHubClient {
   }
 
   async listOpenPullRequests(owner: string, repo: string): Promise<readonly GitHubPullRequest[]> {
-    try {
-      const payload = await this.request<
-        Array<{
-          number: number;
-          state: string;
-          merged_at: string | null;
-          html_url: string;
-          head: { ref: string };
-          base: { ref: string };
-        }>
-      >("GET", `repos/${owner}/${repo}/pulls?state=open&per_page=50`);
-      return payload.map((pull) => ({
-        number: pull.number,
-        state: pull.state,
-        merged: pull.merged_at !== null,
-        htmlUrl: pull.html_url,
-        headRef: pull.head.ref,
-        baseRef: pull.base.ref,
-      }));
-    } catch (error) {
-      if (error instanceof GitHubClientError && error.message.includes("HTTP 409")) {
-        return [];
+    const pulls: GitHubPullRequest[] = [];
+    for (let page = 1; page <= 100; page += 1) {
+      const payload = await this.request<unknown>(
+        "GET",
+        `repos/${owner}/${repo}/pulls?state=open&per_page=100&page=${page}`,
+      );
+      if (!Array.isArray(payload)) {
+        throw new GitHubClientError("GitHub pull-request lookup returned an invalid response.");
       }
-      throw error;
+      for (const value of payload as unknown[]) {
+        const head = isRecord(value) ? value.head : null;
+        const base = isRecord(value) ? value.base : null;
+        if (
+          !isRecord(value) ||
+          typeof value.number !== "number" ||
+          !Number.isSafeInteger(value.number) ||
+          value.number <= 0 ||
+          value.state !== "open" ||
+          value.merged_at !== null ||
+          typeof value.html_url !== "string" ||
+          !value.html_url.trim() ||
+          !isRecord(head) ||
+          typeof head.ref !== "string" ||
+          !head.ref.trim() ||
+          typeof head.sha !== "string" ||
+          !/^[0-9a-f]{40}$/i.test(head.sha) ||
+          !isRecord(base) ||
+          typeof base.ref !== "string" ||
+          !base.ref.trim()
+        ) {
+          throw new GitHubClientError("GitHub pull-request lookup returned an incomplete record.");
+        }
+        pulls.push({
+          number: value.number,
+          state: value.state,
+          merged: value.merged_at !== null,
+          htmlUrl: value.html_url,
+          headRef: head.ref,
+          headSha: head.sha.toLowerCase(),
+          baseRef: base.ref,
+        });
+      }
+      if (payload.length < 100) {
+        return pulls;
+      }
     }
+    throw new GitHubClientError("GitHub pull-request lookup exceeded the verification page limit.");
   }
 
   async findOpenPullRequest(
@@ -122,6 +178,89 @@ export class GitHubClient {
     return { writable: false, permission: "read" };
   }
 
+  async getCommitChecks(owner: string, repo: string, sha: string, signal?: AbortSignal): Promise<GitHubCommitCheckSnapshot> {
+    if (!/^[0-9a-f]{40}$/i.test(sha)) {
+      throw new GitHubClientError("Refusing to read checks for an invalid commit SHA.");
+    }
+    const expectedRepository = `${owner}/${repo}`.toLowerCase();
+    const repositoryPayload = await this.request<{ full_name: string }>(
+      "GET", `repos/${owner}/${repo}`, undefined, signal,
+    );
+    const repository = { fullName: repositoryPayload.full_name };
+    if (repository.fullName.toLowerCase() !== expectedRepository) {
+      throw new GitHubClientError("GitHub returned a different repository for commit checks.");
+    }
+
+    const checkRuns: GitHubCommitCheckRun[] = [];
+    let expectedTotal: number | null = null;
+    for (let page = 1; page <= 100; page += 1) {
+      const payload = await this.request<unknown>(
+        "GET",
+        `repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`,
+        undefined,
+        signal,
+      );
+      if (!isRecord(payload) || !Number.isSafeInteger(payload.total_count) ||
+          !Array.isArray(payload.check_runs) || payload.check_runs.length > 100) {
+        throw new GitHubClientError("GitHub returned an incomplete check-run page.");
+      }
+      const total = payload.total_count as number;
+      if (total < 0 || (expectedTotal !== null && total !== expectedTotal)) {
+        throw new GitHubClientError("GitHub check-run pagination changed during retrieval.");
+      }
+      expectedTotal = total;
+      for (const item of payload.check_runs) {
+        const suite = isRecord(item) && isRecord(item.check_suite) ? item.check_suite : null;
+        if (!isRecord(item) || typeof item.name !== "string" || !item.name.trim() ||
+            typeof item.head_sha !== "string" || !/^[0-9a-f]{40}$/i.test(item.head_sha) ||
+            !suite || typeof suite.head_sha !== "string" || !/^[0-9a-f]{40}$/i.test(suite.head_sha) ||
+            typeof item.status !== "string" ||
+            !(item.conclusion === null || typeof item.conclusion === "string")) {
+          throw new GitHubClientError("GitHub returned an incomplete check-run record.");
+        }
+        checkRuns.push({
+          name: item.name,
+          headSha: item.head_sha.toLowerCase(),
+          checkSuiteHeadSha: suite.head_sha.toLowerCase(),
+          status: item.status,
+          conclusion: item.conclusion,
+        });
+      }
+      if (checkRuns.length >= total) break;
+      if (payload.check_runs.length < 100) {
+        throw new GitHubClientError("GitHub check-run pagination ended before its total count.");
+      }
+    }
+    if (expectedTotal === null || checkRuns.length !== expectedTotal) {
+      throw new GitHubClientError("GitHub check-run pagination exceeded the verification page limit.");
+    }
+
+    const statuses: GitHubCommitStatus[] = [];
+    for (let page = 1; page <= 100; page += 1) {
+      const payload = await this.request<unknown>(
+        "GET",
+        `repos/${owner}/${repo}/commits/${sha}/statuses?per_page=100&page=${page}`,
+        undefined,
+        signal,
+      );
+      if (!Array.isArray(payload) || payload.length > 100) {
+        throw new GitHubClientError("GitHub returned an incomplete commit-status page.");
+      }
+      for (const item of payload) {
+        if (!isRecord(item) || typeof item.context !== "string" || !item.context.trim() ||
+            typeof item.sha !== "string" || !/^[0-9a-f]{40}$/i.test(item.sha) ||
+            typeof item.state !== "string") {
+          throw new GitHubClientError("GitHub returned an incomplete commit-status record.");
+        }
+        statuses.push({ context: item.context, sha: item.sha.toLowerCase(), state: item.state });
+      }
+      if (payload.length < 100) {
+        return { repository: repository.fullName, sha: sha.toLowerCase(), checkRuns, statuses };
+      }
+    }
+    throw new GitHubClientError("GitHub commit-status pagination exceeded the verification page limit.");
+  }
+
   async createPullRequest(options: {
     readonly owner: string;
     readonly repo: string;
@@ -129,20 +268,20 @@ export class GitHubClient {
     readonly body: string;
     readonly head: string;
     readonly base: string;
-  }): Promise<GitHubPullRequest> {
+  }): Promise<GitHubPullRequestCreation> {
     if (options.head === options.base || options.head === "main" || options.head === "master") {
       throw new GitHubClientError("Refusing to open a pull request from the default branch.");
     }
     const existing = await this.findOpenPullRequest(options.owner, options.repo, options.head);
     if (existing) {
-      return existing;
+      return { pullRequest: existing, created: false };
     }
     const payload = await this.request<{
       number: number;
       state: string;
       merged_at: string | null;
       html_url: string;
-      head: { ref: string };
+      head: { ref: string; sha: string };
       base: { ref: string };
     }>("POST", `repos/${options.owner}/${options.repo}/pulls`, {
       title: options.title,
@@ -150,23 +289,61 @@ export class GitHubClient {
       head: options.head,
       base: options.base,
     });
-    if (payload.merged_at) {
+    if (
+      !Number.isSafeInteger(payload.number) ||
+      payload.number <= 0 ||
+      payload.state !== "open" ||
+      typeof payload.html_url !== "string" ||
+      !payload.html_url.trim() ||
+      typeof payload.head?.ref !== "string" ||
+      !payload.head.ref.trim() ||
+      typeof payload.head?.sha !== "string" ||
+      !/^[0-9a-f]{40}$/i.test(payload.head.sha) ||
+      typeof payload.base?.ref !== "string" ||
+      !payload.base.ref.trim()
+    ) {
+      throw new GitHubClientError("GitHub returned an incomplete pull-request creation response.");
+    }
+    if (payload.merged_at !== null) {
       throw new GitHubClientError("GitHub reported a merged pull request. Redline never merges.");
     }
     return {
-      number: payload.number,
-      state: payload.state,
-      merged: false,
-      htmlUrl: payload.html_url,
-      headRef: payload.head.ref,
-      baseRef: payload.base.ref,
+      pullRequest: {
+        number: payload.number,
+        state: payload.state,
+        merged: false,
+        htmlUrl: payload.html_url,
+        headRef: payload.head.ref,
+        headSha: payload.head.sha.toLowerCase(),
+        baseRef: payload.base.ref,
+      },
+      created: true,
     };
   }
 
-  private async request<T>(method: string, path: string, body?: Record<string, string>): Promise<T> {
+  async closePullRequest(owner: string, repo: string, number: number): Promise<void> {
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new GitHubClientError("Refusing to close a pull request with an invalid number.");
+    }
+    const payload = await this.request<unknown>(
+      "PATCH",
+      `repos/${owner}/${repo}/pulls/${number}`,
+      { state: "closed" },
+    );
+    if (
+      !isRecord(payload) ||
+      payload.number !== number ||
+      payload.state !== "closed" ||
+      payload.merged_at !== null
+    ) {
+      throw new GitHubClientError(`GitHub did not verify that pull request #${number} was closed.`);
+    }
+  }
+
+  private async request<T>(method: string, path: string, body?: Record<string, string>, signal?: AbortSignal): Promise<T> {
     assertNotMergeRequest(method, path);
-    if (this.#token) {
-      const response = await fetch(`https://api.github.com/${path.replace(/^\//, "")}`, {
+    if (this.#token || this.#fetcher) {
+      const response = await (this.#fetcher ?? fetch)(`https://api.github.com/${path.replace(/^\//, "")}`, {
         method,
         headers: {
           Accept: "application/vnd.github+json",
@@ -174,6 +351,7 @@ export class GitHubClient {
           "X-GitHub-Api-Version": "2022-11-28",
           ...(body ? { "Content-Type": "application/json" } : {}),
         },
+        ...(signal ? { signal } : {}),
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       if (!response.ok) {
@@ -188,11 +366,15 @@ export class GitHubClient {
         args.push("-f", `${key}=${value}`);
       }
     }
-    const result = await runCommand("gh", args, { timeoutMs: 30_000 });
+    const result = await runCommand("gh", args, { timeoutMs: 30_000, env: githubCliEnvironment() });
     if (result.exitCode !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.exitCode}`;
-      throw new GitHubClientError(`GitHub CLI request failed for ${path}: ${detail}`);
+      throw new GitHubClientError(redactSecrets(`GitHub CLI request failed for ${path}: ${detail}`));
     }
-    return JSON.parse(result.stdout) as T;
+    try {
+      return JSON.parse(result.stdout) as T;
+    } catch {
+      throw new GitHubClientError("GitHub CLI returned invalid JSON.");
+    }
   }
 }

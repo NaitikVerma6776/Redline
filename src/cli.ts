@@ -3,12 +3,13 @@ import { redlinePaths } from "./paths.js";
 import { runAdapterCheck } from "./adapters/check.js";
 import { SonarClient } from "./adapters/sonar.js";
 import { scanProductionProject, writeScanReport } from "./scan/scanner.js";
-import { assertProductionFixTarget, runFixEngine } from "./fix/engine.js";
+import { assertProductionFixTarget, runFixEngine, selectEligibleIssue } from "./fix/engine.js";
 import { runProposalEngine } from "./propose/engine.js";
 import { resumeShift, shiftPaths, writePhase2eReport } from "./workflow/engine.js";
 import { createRunnerControl, inspectActiveWorkflow, installShutdownHandlers, runUnattendedShift } from "./workflow/runner.js";
 import { readSavedCheckpoint } from "./checkpoint-file.js";
 import { readWorkflowState, activeWorkflowPath } from "./workflow/state.js";
+import { acquireLock, releaseLock } from "./workflow/lock.js";
 import { startDashboardServer } from "./dashboard/server.js";
 import { join } from "node:path";
 
@@ -51,13 +52,26 @@ async function main(): Promise<void> {
     const client = new SonarClient(config.sonarHostUrl, config.sonarToken);
     const scan = await scanProductionProject(config, client);
     await writeScanReport(redlinePaths(root), scan);
-    const report = await runFixEngine(config, redlinePaths(root), scan, {
-      repoPath: root,
-      defaultBranch: "main",
-      startPoint: "HEAD",
-      worktreeRoot: join(root, ".omega", "worktrees"),
-      workflowId: `cli-fix-${Date.now()}`,
-    });
+    const paths = redlinePaths(root);
+    const workflowId = `cli-fix-${Date.now()}`;
+    const issue = selectEligibleIssue(scan);
+    if (issue) {
+      await acquireLock(paths.locks, `issue-${issue.key}`, workflowId);
+    }
+    let report;
+    try {
+      report = await runFixEngine(config, paths, scan, {
+        repoPath: root,
+        defaultBranch: "main",
+        startPoint: "HEAD",
+        worktreeRoot: join(root, ".omega", "worktrees"),
+        workflowId,
+      });
+    } finally {
+      if (issue) {
+        await releaseLock(paths.locks, `issue-${issue.key}`, workflowId);
+      }
+    }
     console.log(JSON.stringify(report, null, 2));
     if (report.status === "failed" || report.status === "rejected") {
       process.exitCode = 1;
@@ -93,22 +107,34 @@ async function main(): Promise<void> {
       console.log(JSON.stringify(report, null, 2));
       return;
     }
-    const fix = await runFixEngine(config, redlinePaths(root), scan, {
-      repoPath: root,
-      defaultBranch: "main",
-      startPoint: "HEAD",
-      worktreeRoot: join(root, ".omega", "worktrees"),
-      workflowId: `cli-propose-${Date.now()}`,
-    });
-    const report = await runProposalEngine(config, redlinePaths(root), {
-      repoPath: root,
-      defaultBranch: "main",
-      scan,
-      fix,
-    });
-    console.log(JSON.stringify(report, null, 2));
-    if (report.status === "failed" || report.status === "rejected") {
-      process.exitCode = 1;
+    const paths = redlinePaths(root);
+    const workflowId = `cli-propose-${Date.now()}`;
+    const issue = selectEligibleIssue(scan);
+    if (issue) {
+      await acquireLock(paths.locks, `issue-${issue.key}`, workflowId);
+    }
+    try {
+      const fix = await runFixEngine(config, paths, scan, {
+        repoPath: root,
+        defaultBranch: "main",
+        startPoint: "HEAD",
+        worktreeRoot: join(root, ".omega", "worktrees"),
+        workflowId,
+      });
+      const report = await runProposalEngine(config, paths, {
+        repoPath: root,
+        defaultBranch: "main",
+        scan,
+        fix,
+      });
+      console.log(JSON.stringify(report, null, 2));
+      if (report.status === "failed" || report.status === "rejected") {
+        process.exitCode = 1;
+      }
+    } finally {
+      if (issue) {
+        await releaseLock(paths.locks, `issue-${issue.key}`, workflowId);
+      }
     }
     return;
   }

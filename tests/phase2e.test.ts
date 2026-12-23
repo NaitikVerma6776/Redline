@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,12 @@ import type { FixAttemptReport } from "../src/fix/engine.js";
 import type { ProposalReport } from "../src/propose/types.js";
 import type { ScanReport } from "../src/scan/types.js";
 import { resumeShift, shiftPaths, startShift } from "../src/workflow/engine.js";
-import { acquireLock } from "../src/workflow/lock.js";
+import {
+  acquireLock,
+  assertLockOwnedByWorkflow,
+  lockPath,
+  releaseLock,
+} from "../src/workflow/lock.js";
 import { isRetryableFixFailure, isTransientFailure, withBoundedRetry } from "../src/workflow/retry.js";
 import { createRunnerControl, runUnattendedShift } from "../src/workflow/runner.js";
 import {
@@ -23,6 +28,16 @@ import {
   workflowStatePath,
 } from "../src/workflow/state.js";
 import { readSavedCheckpoint } from "../src/checkpoint-file.js";
+import { issueFixBranch } from "../src/fix/worktree-owner.js";
+import {
+  addIssueFailure,
+  acquireIssueStateLock,
+  issueProcessingStatePath,
+  readIssueProcessingState,
+  updateIssueProcessingState,
+  writeIssueProcessingState,
+} from "../src/workflow/issue-state.js";
+import { acquireRecoveryGuard } from "../src/workflow/recovery-lock.js";
 
 function emptyScan(): ScanReport {
   return {
@@ -76,7 +91,7 @@ function failedFix(reason: string): FixAttemptReport {
     status: "failed",
     reason,
     issueKey: "AaFixture1",
-    branch: "redline/fix-AaFixture1",
+    branch: issueFixBranch("AaFixture1"),
     worktreePath: null,
     changedFiles: [],
     testPassed: null,
@@ -123,6 +138,23 @@ function noOpProposal(): ProposalReport {
     defaultBranchShaBefore: "",
     defaultBranchShaAfter: "",
     mocked: true,
+  };
+}
+
+function emptyShiftOperations() {
+  return {
+    async findOpenPullRequest() {
+      return undefined;
+    },
+    async scan() {
+      return emptyScan();
+    },
+    async fix() {
+      return noOpFix();
+    },
+    async propose() {
+      return noOpProposal();
+    },
   };
 }
 
@@ -256,6 +288,103 @@ test("an overlapping workflow for the same runner is refused", async () => {
   const locks = redlinePaths(root).locks;
   await acquireLock(locks, "issue-AaFixture1", "wf-1");
   await acquireLock(locks, "issue-AaFixture1", "wf-1");
+  await assert.rejects(
+    () => acquireLock(locks, "issue-AaFixture1", "wf-2"),
+    /already held by workflow wf-1/,
+  );
+  await mkdir(locks, { recursive: true });
+  await writeFile(join(locks, "issue-corrupt.json"), "{invalid-json", "utf8");
+  await assert.rejects(
+    () => acquireLock(locks, "issue-corrupt", "wf-3"),
+    /malformed/,
+  );
+
+  const staleLockPath = lockPath(locks, "issue-stale");
+  await writeFile(
+    staleLockPath,
+    JSON.stringify({
+      key: "issue-stale",
+      workflowId: "wf-dead",
+      pid: 2_000_000_000,
+      acquiredAt: new Date().toISOString(),
+    }),
+    "utf8",
+  );
+  const acquisitions = await Promise.allSettled([
+    acquireLock(locks, "issue-stale", "wf-4"),
+    acquireLock(locks, "issue-stale", "wf-5"),
+  ]);
+  const acquired = acquisitions.filter(
+    (result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof acquireLock>>> =>
+      result.status === "fulfilled",
+  );
+  assert.equal(acquired.length, 1);
+  const winningAcquisition = acquired[0];
+  if (!winningAcquisition) {
+    throw new Error("No workflow acquired the stale lock.");
+  }
+  const currentLock = JSON.parse(await readFile(staleLockPath, "utf8")) as { workflowId: string };
+  assert.equal(currentLock.workflowId, winningAcquisition.value.workflowId);
+  await releaseLock(locks, "issue-stale", winningAcquisition.value.workflowId);
+});
+
+test("workflow lock ownership requires an existing matching lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-lock-ownership-"));
+  const locks = redlinePaths(root).locks;
+  const key = "issue-AaFixture1";
+
+  await assert.rejects(
+    () => assertLockOwnedByWorkflow(locks, key, "wf-missing"),
+    /is missing and cannot be verified/,
+  );
+
+  await acquireLock(locks, key, "wf-owner");
+  await assert.rejects(
+    () => assertLockOwnedByWorkflow(locks, key, "wf-other"),
+    /owned by another active workflow/,
+  );
+  await assertLockOwnedByWorkflow(locks, key, "wf-owner");
+  await releaseLock(locks, key, "wf-owner");
+});
+
+test("startShift releases the runner lock when startup logging fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-start-log-failure-"));
+  const paths = redlinePaths(root);
+  const workflowId = "shift-start-log-failure";
+  await mkdir(shiftPaths(paths, workflowId).log, { recursive: true });
+
+  await assert.rejects(() =>
+    startShift(
+      { config: loadConfig(), paths, repoPath: root },
+      workflowId,
+      emptyShiftOperations(),
+    ),
+  );
+  await assert.rejects(
+    () => readFile(lockPath(paths.locks, "runner"), "utf8"),
+    { code: "ENOENT" },
+  );
+});
+
+test("resumeShift releases the runner lock when recovery logging fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-resume-log-failure-"));
+  const paths = redlinePaths(root);
+  const workflowId = "shift-resume-log-failure";
+  const runtime = { config: loadConfig(), paths, repoPath: root };
+  const operations = emptyShiftOperations();
+  await startShift(runtime, workflowId, operations);
+  const checkpoint = await readSavedCheckpoint(shiftPaths(paths, workflowId).checkpoint);
+  const logPath = shiftPaths(paths, workflowId).log;
+  await unlink(logPath);
+  await mkdir(logPath);
+
+  await assert.rejects(() =>
+    resumeShift(runtime, workflowId, checkpoint.checkpoint, operations),
+  );
+  await assert.rejects(
+    () => readFile(lockPath(paths.locks, "runner"), "utf8"),
+    { code: "ENOENT" },
+  );
 });
 
 test("graceful shutdown stops the unattended runner", async () => {
@@ -269,15 +398,18 @@ test("graceful shutdown stops the unattended runner", async () => {
     maxRuntimeMs: 5_000,
     pollIntervalMs: 20,
     operations: {
+      async findOpenPullRequest() {
+        return undefined;
+      },
       async scan() {
+        control.stopped = true;
         return emptyScan();
       },
       async fix() {
         return noOpFix();
       },
       async propose() {
-        control.stopped = true;
-        return noOpProposal();
+        throw new Error("An empty scan must not invoke proposal.");
       },
     },
     sleep: async () => undefined,
@@ -331,6 +463,9 @@ test("restart recovery resumes an interrupted workflow without repeating the sca
     "shift-child",
     saved.checkpoint,
     {
+      async findOpenPullRequest() {
+        return undefined;
+      },
       async scan() {
         scans += 1;
         return {
@@ -364,7 +499,7 @@ test("restart recovery resumes an interrupted workflow without repeating the sca
           status: "succeeded",
           reason: "fixture",
           issueKey: "AaFixture1",
-          branch: "redline/fix-AaFixture1",
+          branch: issueFixBranch("AaFixture1"),
           worktreePath: join(root, "worktree"),
           changedFiles: ["sample.js"],
           testPassed: true,
@@ -381,7 +516,7 @@ test("restart recovery resumes an interrupted workflow without repeating the sca
           status: "succeeded",
           reason: "fixture proposal",
           issueKey: "AaFixture1",
-          branch: "redline/fix-AaFixture1",
+          branch: issueFixBranch("AaFixture1"),
           pullRequestUrl: "https://github.com/NaitikVerma6776/nightshift/pull/9",
           pullRequestCreated: true,
         };
@@ -403,6 +538,9 @@ test("unavailable SonarQube analysis is retried a bounded number of times and is
         { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
         "shift-sonar-down",
         {
+          async findOpenPullRequest() {
+            return undefined;
+          },
           async scan() {
             scans += 1;
             return {
@@ -447,9 +585,12 @@ test("a transient Tirion provider failure is retried a bounded number of times a
     await assert.rejects(
       () =>
         startShift(
-          { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
+          { config: { ...loadConfig(), retryAttempts: 3, maxCorrectionAttempts: 3 }, paths, repoPath: root },
           "shift-tirion-503",
           {
+            async findOpenPullRequest() {
+              return undefined;
+            },
             async scan() {
               return eligibleScan();
             },
@@ -476,6 +617,13 @@ test("a transient Tirion provider failure is retried a bounded number of times a
     const log = await readFile(shiftPaths(paths, "shift-tirion-503").log, "utf8");
     assert.match(log, /UNAVAILABLE/);
     assert.equal(log.includes("sonar-secret-value"), false);
+    const issueState = await readIssueProcessingState(
+      paths.workflows,
+      "NaitikVerma6776/nightshift",
+      "NaitikVerma6776_nightshift",
+    );
+    assert.equal(issueState.issues.AaFixture1?.failures, fixes);
+    assert.equal(new Set(issueState.issues.AaFixture1?.failedAttemptIds).size, fixes);
   } finally {
     if (previous === undefined) {
       delete process.env.SONAR_TOKEN;
@@ -495,6 +643,9 @@ test("an execution timeout after a code edit is not retried", async () => {
         { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
         "shift-tirion-timeout-edit",
         {
+          async findOpenPullRequest() {
+            return undefined;
+          },
           async scan() {
             return eligibleScan();
           },
@@ -535,6 +686,9 @@ test("a genuine repository test failure is not retried as a provider failure", a
         { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
         "shift-test-failure",
         {
+          async findOpenPullRequest() {
+            return undefined;
+          },
           async scan() {
             return eligibleScan();
           },
@@ -566,6 +720,9 @@ test("a permanent Tirion provider failure is not retried indefinitely", async ()
         { config: { ...loadConfig(), retryAttempts: 3 }, paths, repoPath: root },
         "shift-tirion-permanent",
         {
+          async findOpenPullRequest() {
+            return undefined;
+          },
           async scan() {
             return eligibleScan();
           },
@@ -591,15 +748,25 @@ test("a completed proposal is not created again after recovery", async () => {
   const paths = redlinePaths(root);
   let proposals = 0;
   const operations = {
+    async findOpenPullRequest() {
+      return undefined;
+    },
     async scan() {
-      return emptyScan();
+      return eligibleScan();
     },
-    async fix() {
-      return noOpFix();
+    async fix(scan: ScanReport) {
+      const issueKey = scan.issues[0]?.key ?? "";
+      return {
+        ...noOpFix(), status: "succeeded" as const, issueKey,
+        branch: issueFixBranch(issueKey), testPassed: true,
+      };
     },
-    async propose() {
+    async propose(_scan: ScanReport, fix: FixAttemptReport) {
       proposals += 1;
-      return noOpProposal();
+      return {
+        ...noOpProposal(), status: "succeeded" as const, issueKey: fix.issueKey,
+        branch: fix.branch, pullRequestUrl: "https://github.com/NaitikVerma6776/nightshift/pull/9",
+      };
     },
   };
   const first = await startShift({ config: loadConfig(), paths, repoPath: root }, "shift-dup", operations);
@@ -626,4 +793,467 @@ test("a completed proposal is not created again after recovery", async () => {
     stallMs: 60_000,
   });
   assert.equal(completed.action, "skip_completed");
+});
+
+test("issue state survives workflow restarts and prevents duplicate polling work", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-issue-restart-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  let proposals = 0;
+  const operations = {
+    async scan() {
+      return eligibleScan();
+    },
+    async fix(scan: ScanReport) {
+      fixes += 1;
+      const issueKey = scan.issues[0]?.key ?? "";
+      return {
+        ...failedFix(""),
+        status: "succeeded" as const,
+        reason: "fixture",
+        issueKey,
+        branch: issueFixBranch(issueKey),
+        worktreePath: join(root, "fixture-worktree"),
+        testPassed: true,
+      };
+    },
+    async propose(_scan: ScanReport, fix: FixAttemptReport) {
+      proposals += 1;
+      return {
+        ...noOpProposal(),
+        started: true,
+        status: "succeeded" as const,
+        issueKey: fix.issueKey,
+        branch: fix.branch,
+        pullRequestUrl: "https://github.com/NaitikVerma6776/nightshift/pull/42",
+        pullRequestCreated: true,
+      };
+    },
+    async findOpenPullRequest() {
+      return undefined;
+    },
+  };
+
+  assert.equal((await startShift({ config: loadConfig(), paths, repoPath: root }, "shift-first", operations)).status, "succeeded");
+  assert.equal((await startShift({ config: loadConfig(), paths, repoPath: root }, "shift-second", operations)).status, "succeeded");
+  assert.equal(fixes, 1);
+  assert.equal(proposals, 1);
+  const persisted = await readIssueProcessingState(
+    paths.workflows,
+    "NaitikVerma6776/nightshift",
+    "NaitikVerma6776_nightshift",
+  );
+  assert.equal(persisted.issues.AaFixture1?.status, "pr_open");
+  assert.equal(persisted.issues.AaFixture1?.pullRequestUrl, "https://github.com/NaitikVerma6776/nightshift/pull/42");
+});
+
+test("an existing pull request is recorded before fix execution", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-existing-pr-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  const result = await startShift({ config: loadConfig(), paths, repoPath: root }, "shift-existing-pr", {
+    async scan() {
+      return eligibleScan();
+    },
+    async fix() {
+      fixes += 1;
+      throw new Error("fix must not run when a PR already exists");
+    },
+    async propose() {
+      return noOpProposal();
+    },
+    async findOpenPullRequest(branch) {
+      assert.equal(branch, issueFixBranch("AaFixture1"));
+      return { htmlUrl: "https://github.com/NaitikVerma6776/nightshift/pull/43" };
+    },
+  });
+  assert.equal(result.status, "succeeded");
+  assert.equal(fixes, 0);
+  const persisted = await readIssueProcessingState(
+    paths.workflows,
+    "NaitikVerma6776/nightshift",
+    "NaitikVerma6776_nightshift",
+  );
+  assert.equal(persisted.issues.AaFixture1?.status, "pr_open");
+});
+
+test("issue state and existing-PR lookup failures stop processing safely", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-issue-state-invalid-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  await mkdir(paths.workflows, { recursive: true });
+  await writeFile(issueProcessingStatePath(paths.workflows), "{invalid-json", "utf8");
+  await assert.rejects(
+    () => startShift({ config: loadConfig(), paths, repoPath: root }, "shift-corrupt-ledger", {
+      async findOpenPullRequest() {
+        return undefined;
+      },
+      async scan() {
+        return eligibleScan();
+      },
+      async fix() {
+        fixes += 1;
+        return failedFix("should not run");
+      },
+      async propose() {
+        return noOpProposal();
+      },
+    }),
+    /workflow did not complete successfully/,
+  );
+  assert.equal(fixes, 0);
+  assert.equal((await readWorkflowState(shiftPaths(paths, "shift-corrupt-ledger").state)).status, "failed");
+
+  const lookupRoot = await mkdtemp(join(tmpdir(), "redline-issue-pr-unverified-"));
+  const lookupPaths = redlinePaths(lookupRoot);
+  await assert.rejects(
+    () => startShift({ config: loadConfig(), paths: lookupPaths, repoPath: lookupRoot }, "shift-pr-lookup-failed", {
+      async scan() {
+        return eligibleScan();
+      },
+      async fix() {
+        fixes += 1;
+        return failedFix("should not run");
+      },
+      async propose() {
+        return noOpProposal();
+      },
+      async findOpenPullRequest() {
+        throw new Error("GitHub PR lookup unavailable");
+      },
+    }),
+    /workflow did not complete successfully/,
+  );
+  assert.equal(fixes, 0);
+  assert.equal((await readWorkflowState(shiftPaths(lookupPaths, "shift-pr-lookup-failed").state)).status, "failed");
+
+  const activeRoot = await mkdtemp(join(tmpdir(), "redline-issue-active-"));
+  const activePaths = redlinePaths(activeRoot);
+  await writeIssueProcessingState(activePaths.workflows, {
+    version: 1,
+    repository: "NaitikVerma6776/nightshift",
+    projectKey: "NaitikVerma6776_nightshift",
+    issues: {
+      AaFixture1: {
+        status: "in_progress",
+        failures: 0,
+        failedAttemptIds: [],
+        branch: issueFixBranch("AaFixture1"),
+        pullRequestUrl: null,
+        lastError: null,
+      },
+    },
+  });
+  await assert.rejects(
+    () => startShift({ config: loadConfig(), paths: activePaths, repoPath: activeRoot }, "shift-active-issue", {
+      async findOpenPullRequest() {
+        return undefined;
+      },
+      async scan() {
+        return eligibleScan();
+      },
+      async fix() {
+        fixes += 1;
+        return failedFix("should not run");
+      },
+      async propose() {
+        return noOpProposal();
+      },
+    }),
+    /workflow did not complete successfully/,
+  );
+  assert.equal(fixes, 0);
+});
+
+test("issue-state updates serialize concurrent writers and survive rereads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-issue-state-concurrent-"));
+  const paths = redlinePaths(root);
+  const repository = "NaitikVerma6776/nightshift";
+  const projectKey = "NaitikVerma6776_nightshift";
+  const lockDir = join(paths.workflows, "issue-processing.lock");
+  await mkdir(lockDir, { recursive: true });
+  await writeFile(
+    join(lockDir, "owner.json"),
+    JSON.stringify({
+      pid: 2_000_000_000,
+      token: "stale-owner",
+      acquiredAt: new Date().toISOString(),
+    }),
+    "utf8",
+  );
+  await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      updateIssueProcessingState(paths.workflows, repository, projectKey, (state) => ({
+        ...state,
+        issues: {
+          ...state.issues,
+          [`Issue${index}`]: {
+            status: "failed",
+            failures: 0,
+            failedAttemptIds: [],
+            branch: null,
+            pullRequestUrl: null,
+            lastError: null,
+          },
+        },
+      })),
+    ),
+  );
+  const reloaded = await readIssueProcessingState(paths.workflows, repository, projectKey);
+  assert.equal(Object.keys(reloaded.issues).length, 8);
+  await updateIssueProcessingState(paths.workflows, repository, projectKey, (state) => ({
+    ...state,
+    issues: {
+      ...state.issues,
+      AfterRestart: {
+        status: "failed",
+        failures: 0,
+        failedAttemptIds: [],
+        branch: null,
+        pullRequestUrl: null,
+        lastError: null,
+      },
+    },
+  }));
+  const afterRestart = await readIssueProcessingState(paths.workflows, repository, projectKey);
+  assert.equal(Object.keys(afterRestart.issues).length, 9);
+});
+
+test("issue-state lock treats Windows EPERM for an existing lock directory as contention", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-issue-state-eperm-"));
+  const paths = redlinePaths(root);
+  await mkdir(paths.workflows, { recursive: true });
+  const lockDir = join(paths.workflows, "issue-processing.lock");
+  const ownerPath = join(lockDir, "owner.json");
+  const releaseFirst = await acquireIssueStateLock(paths.workflows);
+  let epermCollisions = 0;
+  const secondAcquisition = acquireIssueStateLock(paths.workflows, {
+    platform: "win32",
+    mkdirImpl: async (path) => {
+      try {
+        await readFile(ownerPath, "utf8");
+        epermCollisions += 1;
+        throw Object.assign(new Error("simulated Windows existing-directory EPERM"), { code: "EPERM" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
+        await mkdir(path);
+      }
+    },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await releaseFirst();
+  const releaseSecond = await secondAcquisition;
+
+  assert.ok(epermCollisions > 0);
+  await releaseSecond();
+});
+
+test("Windows EPERM on an occupied recovery guard is treated as lock contention", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-recovery-guard-eperm-"));
+  const guardPath = join(root, "issue-processing.lock.recovery");
+  const releaseFirst = await acquireRecoveryGuard(guardPath);
+  let collisions = 0;
+  let resolveRetryObserved: (() => void) | undefined;
+  const retryObserved = new Promise<void>((resolve) => {
+    resolveRetryObserved = resolve;
+  });
+  const secondAcquisition = acquireRecoveryGuard(guardPath, async (source, destination) => {
+    try {
+      await readFile(destination, "utf8");
+      collisions += 1;
+      if (collisions === 1) {
+        throw Object.assign(new Error("simulated Windows hard-link collision"), { code: "EPERM" });
+      }
+      if (collisions === 2) {
+        resolveRetryObserved?.();
+      }
+      throw Object.assign(new Error("simulated existing recovery guard"), { code: "EEXIST" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
+      await link(source, destination);
+    }
+  }).then(
+    (release) => ({ release, error: null as unknown }),
+    (error: unknown) => ({ release: null, error }),
+  );
+
+  await retryObserved;
+  await releaseFirst();
+  const acquired = await secondAcquisition;
+  if (acquired.error) {
+    throw acquired.error;
+  }
+  assert.ok(acquired.release);
+  assert.ok(collisions > 0);
+  await acquired.release();
+
+  const missingGuardPath = join(root, "missing.recovery");
+  await assert.rejects(
+    () => acquireRecoveryGuard(missingGuardPath, async () => {
+      throw Object.assign(new Error("simulated unrelated EPERM"), { code: "EPERM" });
+    }),
+    (error: unknown) => (error as NodeJS.ErrnoException).code === "EPERM",
+  );
+});
+
+test("the same failed attempt increments an issue failure count only once", () => {
+  const first = addIssueFailure(undefined, "workflow-1:fix:1", issueFixBranch("AaFixture1"), "failed");
+  const repeated = addIssueFailure(first, "workflow-1:fix:1", issueFixBranch("AaFixture1"), "failed again");
+  assert.equal(first.failures, 1);
+  assert.equal(repeated.failures, 1);
+  assert.deepEqual(repeated.failedAttemptIds, ["workflow-1:fix:1"]);
+  const nextAttempt = addIssueFailure(repeated, "workflow-1:fix:2", issueFixBranch("AaFixture1"), "failed");
+  assert.equal(nextAttempt.failures, 2);
+});
+
+test("issue failures persist across workflows and stop at maxCorrectionAttempts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-issue-retries-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  const config = { ...loadConfig(), retryAttempts: 1, maxCorrectionAttempts: 2 };
+  const operations = {
+    async findOpenPullRequest() {
+      return undefined;
+    },
+    async scan() {
+      return eligibleScan();
+    },
+    async fix() {
+      fixes += 1;
+      return failedFix("Tirion exited 1. permission denied");
+    },
+    async propose() {
+      throw new Error("propose should not run after a failed fix");
+    },
+  };
+  await assert.rejects(() => startShift({ config, paths, repoPath: root }, "shift-fail-1", operations), /permission denied/);
+  await assert.rejects(() => startShift({ config, paths, repoPath: root }, "shift-fail-2", operations), /permission denied/);
+  const third = await startShift({ config, paths, repoPath: root }, "shift-fail-3", {
+    ...operations,
+    async propose() {
+      return noOpProposal();
+    },
+  });
+  assert.equal(third.status, "succeeded");
+  assert.equal(fixes, 2);
+  const persisted = await readIssueProcessingState(
+    paths.workflows,
+    "NaitikVerma6776/nightshift",
+    "NaitikVerma6776_nightshift",
+  );
+  assert.equal(persisted.issues.AaFixture1?.failures, 2);
+});
+
+test("proposal failures also count toward the per-issue retry limit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-proposal-retries-"));
+  const paths = redlinePaths(root);
+  let fixes = 0;
+  let proposals = 0;
+  const config = { ...loadConfig(), retryAttempts: 1, maxCorrectionAttempts: 2 };
+  const operations = {
+    async findOpenPullRequest() {
+      return undefined;
+    },
+    async scan() {
+      return eligibleScan();
+    },
+    async fix(scan: ScanReport) {
+      fixes += 1;
+      const issueKey = scan.issues[0]?.key ?? "";
+      return {
+        ...failedFix(""),
+        status: "succeeded" as const,
+        issueKey,
+        branch: issueFixBranch(issueKey),
+        worktreePath: join(root, issueKey),
+        testPassed: true,
+      };
+    },
+    async propose(_scan: ScanReport, fix: FixAttemptReport) {
+      if (!fix.issueKey) {
+        return noOpProposal();
+      }
+      proposals += 1;
+      return {
+        ...noOpProposal(),
+        started: true,
+        status: "failed" as const,
+        reason: "Proposal validation failed.",
+        issueKey: fix.issueKey,
+        branch: fix.branch,
+      };
+    },
+  };
+  await assert.rejects(() => startShift({ config, paths, repoPath: root }, "shift-proposal-fail-1", operations), /Proposal validation failed/);
+  await assert.rejects(() => startShift({ config, paths, repoPath: root }, "shift-proposal-fail-2", operations), /Proposal validation failed/);
+  const third = await startShift({ config, paths, repoPath: root }, "shift-proposal-fail-3", operations);
+  assert.equal(third.status, "succeeded");
+  assert.equal(fixes, 2);
+  assert.equal(proposals, 2);
+  const persisted = await readIssueProcessingState(
+    paths.workflows,
+    "NaitikVerma6776/nightshift",
+    "NaitikVerma6776_nightshift",
+  );
+  assert.equal(persisted.issues.AaFixture1?.failures, 2);
+});
+
+test("unattended runner stops after maxIssues unique issues", async () => {
+  const root = await mkdtemp(join(tmpdir(), "redline-max-issues-"));
+  const paths = redlinePaths(root);
+  let scans = 0;
+  let fixes = 0;
+  const operations = {
+    async scan() {
+      scans += 1;
+      const key = scans === 1 ? "AaFixture1" : scans === 2 ? "BbFixture2" : "CcFixture3";
+      const base = eligibleScan();
+      const first = base.issues[0];
+      assert.ok(first);
+      return { ...base, issues: [{ ...first, key }], totalIssues: 1 };
+    },
+    async fix(scan: ScanReport) {
+      fixes += 1;
+      const issueKey = scan.issues[0]?.key ?? "";
+      return {
+        ...failedFix(""),
+        status: "succeeded" as const,
+        reason: "fixture",
+        issueKey,
+        branch: issueFixBranch(issueKey),
+        worktreePath: join(root, issueKey),
+        testPassed: true,
+      };
+    },
+    async propose(_scan: ScanReport, fix: FixAttemptReport) {
+      return {
+        ...noOpProposal(),
+        started: true,
+        status: "succeeded" as const,
+        issueKey: fix.issueKey,
+        branch: fix.branch,
+        pullRequestUrl: `https://github.com/NaitikVerma6776/nightshift/pull/${fix.issueKey}`,
+      };
+    },
+    async findOpenPullRequest() {
+      return undefined;
+    },
+  };
+  const result = await runUnattendedShift({
+    config: { ...loadConfig(), maxIssues: 2 },
+    paths,
+    repoPath: root,
+    operations,
+    maxRuntimeMs: 10_000,
+    pollIntervalMs: 0,
+    sleep: async () => undefined,
+  });
+  assert.equal(result.polls, 2);
+  assert.equal(scans, 2);
+  assert.equal(fixes, 2);
 });

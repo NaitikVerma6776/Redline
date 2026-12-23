@@ -1,6 +1,8 @@
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { runCommand } from "./process.js";
+import { readFile } from "node:fs/promises";
+import { CommandTimeoutCleanupError, runCommand, testSubprocessEnvironment } from "./process.js";
+import { redactSecrets } from "../log.js";
 
 export const REPOSITORY_TEST_TIMEOUT_MS = 300_000;
 
@@ -13,6 +15,10 @@ export interface TestRunResult {
   readonly timedOut: boolean;
 }
 
+export function sanitizeTestRunResult(result: TestRunResult): TestRunResult {
+  return { ...result, stdout: redactSecrets(result.stdout), stderr: redactSecrets(result.stderr) };
+}
+
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path);
@@ -23,10 +29,17 @@ async function exists(path: string): Promise<boolean> {
 }
 
 export async function detectTestCommand(repo: string): Promise<string> {
-  if (await exists(join(repo, "package.json"))) {
-    return "npm test";
+  const packagePath = join(repo, "package.json");
+  if (await exists(packagePath)) {
+    const pkg = JSON.parse(await readFile(packagePath, "utf8")) as {
+      scripts?: Record<string, unknown>;
+    };
+    if (typeof pkg.scripts?.["test:offline"] === "string") {
+      return "npm run test:offline";
+    }
+    throw new Error('No "test:offline" package script was found for automated validation.');
   }
-  throw new Error("No package.json test command was found.");
+  throw new Error("No package.json test configuration was found.");
 }
 
 export async function runRepositoryTests(
@@ -34,18 +47,33 @@ export async function runRepositoryTests(
   timeoutMs = REPOSITORY_TEST_TIMEOUT_MS,
 ): Promise<TestRunResult> {
   const command = await detectTestCommand(repo);
-  const result =
-    process.platform === "win32"
-      ? await runCommand("cmd.exe", ["/c", "npm", "test"], { cwd: repo, timeoutMs })
-      : await runCommand("npm", ["test"], { cwd: repo, timeoutMs });
-  return {
-    command,
-    exitCode: result.exitCode,
-    stdout: result.stdout,
-    stderr: result.stderr,
-    timedOut: result.timedOut,
-    passed: result.timedOut === false && result.exitCode === 0,
-  };
+  const env = testSubprocessEnvironment();
+  try {
+    const result =
+      process.platform === "win32"
+        ? await runCommand("cmd.exe", ["/c", "npm", "run", "test:offline"], { cwd: repo, env, timeoutMs })
+        : await runCommand("npm", ["run", "test:offline"], { cwd: repo, env, timeoutMs });
+    return sanitizeTestRunResult({
+      command,
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      timedOut: result.timedOut,
+      passed: result.timedOut === false && result.exitCode === 0,
+    });
+  } catch (error) {
+    if (!(error instanceof CommandTimeoutCleanupError)) {
+      throw error;
+    }
+    return sanitizeTestRunResult({
+      command,
+      exitCode: 1,
+      stdout: "",
+      stderr: error.message,
+      timedOut: true,
+      passed: false,
+    });
+  }
 }
 
 export async function runRelevantRepositoryTests(
@@ -53,33 +81,18 @@ export async function runRelevantRepositoryTests(
   issueFile: string | null,
   timeoutMs = REPOSITORY_TEST_TIMEOUT_MS,
 ): Promise<TestRunResult> {
-  if (issueFile) {
-    const base = issueFile.replace(/\.[^.]+$/, "");
-    for (const candidate of [`${base}.test.js`, `${base}.test.ts`, `${base}.spec.js`]) {
-      if (await exists(join(repo, candidate))) {
-        const result = await runCommand("node", [candidate], { cwd: repo, timeoutMs });
-        return {
-          command: `node ${candidate}`,
-          exitCode: result.exitCode,
-          stdout: result.stdout,
-          stderr: result.stderr,
-          timedOut: result.timedOut,
-          passed: result.timedOut === false && result.exitCode === 0,
-        };
-      }
-    }
-  }
+  void issueFile;
   return runRepositoryTests(repo, timeoutMs);
 }
 
 export function formatTestEvidence(result: TestRunResult): string {
-  return [
+  return redactSecrets([
     result.command,
     `exitCode=${result.exitCode}`,
     `timedOut=${result.timedOut}`,
     result.stdout,
     result.stderr,
-  ].join("\n");
+  ].join("\n"));
 }
 
 export function repositoryTestFailureReason(

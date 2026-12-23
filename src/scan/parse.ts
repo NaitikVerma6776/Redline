@@ -1,3 +1,4 @@
+import { isIssueKey } from "./identifiers.js";
 import type { IssueCategory, ScannedIssue } from "./types.js";
 
 const KNOWN_TYPES = new Set(["BUG", "VULNERABILITY", "CODE_SMELL"]);
@@ -92,6 +93,7 @@ export function parseAndTriageIssue(raw: unknown, projectKey: string): ScannedIs
   const line = typeof issue.line === "number" ? issue.line : null;
   const base = { key, rule, severity, type, category, component, filePath, line, message, status };
 
+  if (!isIssueKey(key)) return review(base, "Issue identifier is invalid.");
   if (!key || !rule || !severity || !type || !component || !message || !status) {
     return review(base, "Issue record is missing a required field.");
   }

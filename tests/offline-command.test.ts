@@ -50,7 +50,7 @@ test("offline test command excludes live SonarCloud and GitHub tests", async () 
   assert.equal(result.exitCode, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /git adapter creates an isolated worktree/);
   assert.match(result.stdout, /valid issue parsing preserves genuine Sonar fields/);
-  assert.match(result.stdout, /successful validation creates one unmerged pull request/);
+  assert.match(result.stdout, /untrusted provenance blocks proposal before branch push, PR creation, or merge/);
   assert.equal(result.stdout.includes("live adapter check uses real Omega"), false);
   assert.equal(result.stdout.includes("live read-only scan of nightshift"), false);
   assert.equal(result.stdout.includes("live GitHub write access"), false);

@@ -156,13 +156,13 @@ export class SonarClient {
 
   async qualityGate(
     projectKey: string,
-    options: { branch?: string; pullRequest?: string } = {},
+    options: { branch?: string; pullRequest?: string; analysisId?: string } = {},
   ): Promise<SonarQualityGate> {
-    const params = new URLSearchParams({ projectKey });
-    if (options.branch) {
+    const params = new URLSearchParams(options.analysisId ? { analysisId: options.analysisId } : { projectKey });
+    if (!options.analysisId && options.branch) {
       params.set("branch", options.branch);
     }
-    if (options.pullRequest) {
+    if (!options.analysisId && options.pullRequest) {
       params.set("pullRequest", options.pullRequest);
     }
     const payload = await this.get<{
@@ -176,6 +176,9 @@ export class SonarClient {
         }>;
       };
     }>(`qualitygates/project_status?${params.toString()}`);
+    if (!payload.projectStatus || typeof payload.projectStatus.status !== "string") {
+      throw new Error("Invalid SonarQube quality gate response.");
+    }
     return {
       status: payload.projectStatus.status,
       conditions: payload.projectStatus.conditions ?? [],
@@ -208,6 +211,7 @@ export class SonarClient {
     options: { branch?: string; pullRequest?: string; severities?: string } = {},
   ): Promise<SonarIssueSearch> {
     const issues: SonarIssue[] = [];
+    const keys = new Set<string>();
     let page = 1;
     let total = 0;
     while (true) {
@@ -228,9 +232,18 @@ export class SonarClient {
       }
       const payload = await this.get<Record<string, unknown>>(`issues/search?${params.toString()}`);
       const parsed = readIssuePage(payload, page, 100);
+      if (page > 1 && total !== parsed.total) {
+        throw new Error("SonarQube branch issues changed during pagination.");
+      }
       total = parsed.total;
       for (const raw of parsed.issues) {
-        issues.push(parseIssueRecord(raw));
+        const issue = parseIssueRecord(raw);
+        if (keys.has(issue.key)) throw new Error("Duplicate SonarQube branch issue.");
+        keys.add(issue.key);
+        issues.push(issue);
+      }
+      if (issues.length > total || (parsed.issues.length === 0 && issues.length < total)) {
+        throw new Error("Incomplete SonarQube branch issue response.");
       }
       if (parsed.issues.length === 0 || issues.length >= total) {
         break;
@@ -257,6 +270,7 @@ export class SonarClient {
   private async get<T>(path: string): Promise<T> {
     const response = await this.#fetch(`${this.hostUrl}/api/${path}`, {
       headers: { Authorization: `Bearer ${this.#token}` },
+      signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) {
       throw new SonarClientError(response.status, path.split("?")[0] ?? path);
@@ -266,11 +280,12 @@ export class SonarClient {
 }
 
 function readTotal(payload: Record<string, unknown>): number | null {
-  if (typeof payload.total === "number") {
+  if (typeof payload.total === "number" && Number.isSafeInteger(payload.total) && payload.total >= 0) {
     return payload.total;
   }
   const paging = payload.paging;
-  if (paging && typeof paging === "object" && typeof (paging as { total?: unknown }).total === "number") {
+  if (paging && typeof paging === "object" && Number.isSafeInteger((paging as { total?: unknown }).total) &&
+      (paging as { total: number }).total >= 0) {
     return (paging as { total: number }).total;
   }
   return null;

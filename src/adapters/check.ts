@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { intendedRepository, publicConfig, type RedlineConfig } from "../config.js";
-import { redactSecrets } from "../log.js";
+import { redactSecrets, serializeRedactedJson } from "../log.js";
 import type { RedlinePaths } from "../paths.js";
 import { GitHubClient } from "./github.js";
 import { runOmegaCheckpointProbe } from "./omega.js";
@@ -137,8 +137,8 @@ export async function runAdapterCheck(
   await mkdir(paths.evidence, { recursive: true });
   await writeFile(
     join(paths.evidence, "phase-2a-adapter-check.json"),
-    `${redactSecrets(JSON.stringify(result, null, 2))}\n`,
-    "utf8",
+    `${serializeRedactedJson(result)}\n`,
+    { encoding: "utf8", mode: 0o600 },
   );
   return result;
 }
